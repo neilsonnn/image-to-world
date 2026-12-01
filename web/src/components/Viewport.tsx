@@ -1968,72 +1968,69 @@ export function Viewport({
       {!playing && showFeed && (
         <ViewportFeed go={(event) => goToActivity.current(event)} />
       )}
-      {!playing && compared && (
-        <div className="view-frame-actions floating-toolbar">
-          <FrameLabel
-            slug={slugs.get(compared.frameId)!}
-            tasks={frameTasks(
-              workspace.nodes[compared.frameId],
-              workspace.jobs,
-            )}
-            selected={workspace.selection.includes(compared.frameId)}
-            onSelect={() =>
-              void commandRef
-                .current({ type: "selection.set", ids: [compared.frameId] })
-                .catch((e) => errorRef.current(message(e)))
-            }
-          />
-          <Button
-            size="1"
-            color="gray"
-            variant="surface"
-            aria-label="Input"
-            aria-pressed={showInput}
-            onClick={() => setShowInput(!showInput)}
-          >
-            <ImageSquare aria-hidden="true" />
-            <span className="toolbar-label">Input</span>
-          </Button>
-          <FrameEdit
-            key={compared.imageId + compared.asset.id}
-            frameId={compared.frameId}
-            asset={compared.asset}
-          />
-          <ToolbarPopover
-            label="Reference image settings"
-            icon={<Gear />}
-            width={200}
-            side="top"
-          >
-            <label className="settings-popover">
-              <Flex as="span" justify="between" align="center">
-                <Text size="1">Input opacity</Text>
-                <Text size="1" color="gray">
-                  {inputOpacity}%
-                </Text>
-              </Flex>
-              <input
-                className="frame-input-opacity"
-                type="range"
-                aria-label="Input opacity"
-                aria-valuetext={`${inputOpacity}%`}
-                min={0}
-                max={100}
-                step={1}
-                value={inputOpacity}
-                onChange={(event) =>
-                  setInputOpacity(event.currentTarget.valueAsNumber)
+      {!playing && (
+        <div className="viewport-action-stack">
+          {compared && (
+            <div className="view-frame-actions floating-toolbar">
+              <FrameLabel
+                slug={slugs.get(compared.frameId)!}
+                tasks={frameTasks(
+                  workspace.nodes[compared.frameId],
+                  workspace.jobs,
+                )}
+                selected={workspace.selection.includes(compared.frameId)}
+                onSelect={() =>
+                  void commandRef
+                    .current({ type: "selection.set", ids: [compared.frameId] })
+                    .catch((e) => errorRef.current(message(e)))
                 }
               />
-            </label>
-          </ToolbarPopover>
-        </div>
-      )}
-      {!playing &&
-        (compared ||
-          workspace.settings.atlasDraft?.camera ||
-          round?.placement ||
-          placingAtlasCamera) && (
+              <Button
+                size="1"
+                color="gray"
+                variant="surface"
+                aria-label="Input"
+                aria-pressed={showInput}
+                onClick={() => setShowInput(!showInput)}
+              >
+                <ImageSquare aria-hidden="true" />
+                <span className="toolbar-label">Input</span>
+              </Button>
+              <FrameEdit
+                key={compared.imageId + compared.asset.id}
+                frameId={compared.frameId}
+                asset={compared.asset}
+              />
+              <ToolbarPopover
+                label="Reference image settings"
+                icon={<Gear />}
+                width={200}
+                side="top"
+              >
+                <label className="settings-popover">
+                  <Flex as="span" justify="between" align="center">
+                    <Text size="1">Input opacity</Text>
+                    <Text size="1" color="gray">
+                      {inputOpacity}%
+                    </Text>
+                  </Flex>
+                  <input
+                    className="frame-input-opacity"
+                    type="range"
+                    aria-label="Input opacity"
+                    aria-valuetext={`${inputOpacity}%`}
+                    min={0}
+                    max={100}
+                    step={1}
+                    value={inputOpacity}
+                    onChange={(event) =>
+                      setInputOpacity(event.currentTarget.valueAsNumber)
+                    }
+                  />
+                </label>
+              </ToolbarPopover>
+            </div>
+          )}
           <AtlasViewfinder
             frameSlug={compared ? slugs.get(compared.frameId) : undefined}
             moving={movingAtlasCamera}
@@ -2042,7 +2039,8 @@ export function Viewport({
             onConfirm={() => confirmAtlasMove.current()}
             onCancel={() => cancelAtlasMove.current()}
           />
-        )}
+        </div>
+      )}
       <div ref={hostRef} className="viewport-canvas">
         {!playing && generatingAtlas && (
           <canvas

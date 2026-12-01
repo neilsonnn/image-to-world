@@ -384,20 +384,26 @@ button {
   pointer-events: none;
   z-index: 4;
 }
-.atlas-viewfinder {
+.viewport-action-stack {
   position: absolute;
   z-index: 6;
   bottom: var(--floating-toolbar-edge);
   left: 50%;
   transform: translateX(-50%);
   display: flex;
+  flex-direction: column;
   gap: 4px;
   align-items: center;
   width: min(440px, calc(100% - 2 * var(--floating-toolbar-edge)));
-  white-space: nowrap;
+  pointer-events: none;
 }
-.view-frame-actions ~ .atlas-viewfinder {
-  bottom: calc(var(--floating-toolbar-edge) + var(--control-height) + 10px);
+.atlas-viewfinder {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  width: 100%;
+  white-space: nowrap;
+  pointer-events: auto;
 }
 .atlas-viewfinder-prompt {
   flex: 1 1 200px;
@@ -2034,16 +2040,13 @@ button {
   object-fit: cover;
 }
 .view-frame-actions {
-  position: absolute;
-  z-index: 5;
-  bottom: var(--floating-toolbar-edge);
-  left: 50%;
-  transform: translateX(-50%);
   display: flex;
   width: max-content;
-  max-width: calc(100% - 2 * var(--floating-toolbar-edge));
+  max-width: 100%;
   gap: 4px;
   align-items: center;
+  white-space: nowrap;
+  pointer-events: auto;
 }
 .view-frame-actions .frame-badge {
   min-width: 0;
@@ -2380,8 +2383,11 @@ button {
   max-width: min(360px, 100%);
 }
 @container (max-width: 850px) {
-  .viewport-feed:has(~ .view-frame-actions) {
+  .viewport-feed:has(~ .viewport-action-stack) {
     bottom: 54px;
+  }
+  .viewport-feed:has(~ .viewport-action-stack .view-frame-actions) {
+    bottom: 84px;
   }
 }
 

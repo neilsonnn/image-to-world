@@ -2041,12 +2041,10 @@ button {
 }
 .view-frame-actions {
   display: flex;
-  width: max-content;
-  max-width: 100%;
   gap: 4px;
   align-items: center;
+  justify-content: space-between;
   white-space: nowrap;
-  pointer-events: auto;
 }
 .view-frame-actions .frame-badge {
   min-width: 0;
@@ -2385,9 +2383,6 @@ button {
 @container (max-width: 850px) {
   .viewport-feed:has(~ .viewport-action-stack) {
     bottom: 54px;
-  }
-  .viewport-feed:has(~ .viewport-action-stack .view-frame-actions) {
-    bottom: 84px;
   }
 }
 

@@ -344,6 +344,16 @@ export function Viewport({
     round.jobIds.some((id) =>
       ["queued", "running"].includes(workspace.jobs[id]?.status),
     );
+  const atlasRenderComplete =
+    round?.jobIds.every((id) => workspace.jobs[id]?.status === "succeeded") ??
+    false;
+  const showAtlasGhost =
+    round?.placement &&
+    workspace.nodes[round.placement.nodeId] &&
+    round.decision?.kind !== "discard" &&
+    (generatingAtlas || atlasRenderComplete);
+  const settleAtlasGhost = useRef(atlasRenderComplete);
+  settleAtlasGhost.current = atlasRenderComplete;
   const generatingRoundId = generatingAtlas ? round?.id : undefined;
   const [arrivedRoundId, setArrivedRoundId] = useState<string>();
   useEffect(() => {
@@ -1005,7 +1015,13 @@ export function Viewport({
       const trailCanvas = atlasTrailRef.current;
       if (trailCanvas && placement && !runtime.play) {
         camera.updateMatrixWorld();
-        atlasTrail.draw(trailCanvas, placement, camera, now, motion.matches);
+        atlasTrail.draw(
+          trailCanvas,
+          placement,
+          camera,
+          now,
+          motion.matches || settleAtlasGhost.current,
+        );
       }
       if (labelsRef.current)
         positionFrameLabels(labelsRef.current, graph, camera);
@@ -2042,7 +2058,7 @@ export function Viewport({
         </div>
       )}
       <div ref={hostRef} className="viewport-canvas">
-        {!playing && generatingAtlas && (
+        {!playing && showAtlasGhost && (
           <canvas
             className="atlas-camera-trail"
             aria-hidden="true"

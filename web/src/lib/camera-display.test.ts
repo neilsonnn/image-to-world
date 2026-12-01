@@ -261,6 +261,20 @@ test("posed image corners stay on the frustum end at every display depth", async
     await graph.ready(new AbortController().signal);
     const plane = graph.entries.get("capture_image")!.imagePlane!;
     const frustum = graph.entries.get("capture_camera")!.frustum!;
+    expect(plane.visible).toBe(false);
+    graph.setDisplay({
+      ...workspace.settings.display,
+      showInput: true,
+      inputOpacity: 0.42,
+    });
+    expect(plane.visible).toBe(true);
+    expect((plane.material as import("three").MeshBasicMaterial).opacity).toBe(
+      0.42,
+    );
+    graph.setReviewSources(["capture_image"]);
+    expect(plane.visible).toBe(false);
+    graph.setReviewSources([]);
+    expect(plane.visible).toBe(true);
     const lines = frustum.children[0] as import("three").LineSegments;
     for (const distance of [
       workspace.settings.display.imageDistance,

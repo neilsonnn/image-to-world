@@ -263,8 +263,8 @@ export const layoutSchema = z.object({
   historyWidth: number.min(110).max(320).default(160),
 });
 export const displaySchema = z.object({
-  showImages: z.boolean().default(true),
-  imageOpacity: number.min(0).max(1).default(0.35),
+  showInput: z.boolean().default(false),
+  inputOpacity: number.min(0).max(1).default(0.75),
   imageDistance: number.min(0.1).max(10).default(0.25),
   showPoints: z.boolean().default(true),
   showFrameGuides: z.boolean().default(true),

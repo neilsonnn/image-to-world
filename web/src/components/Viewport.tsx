@@ -57,7 +57,6 @@ import {
   FrameCorners,
   VideoCamera,
   ListBullets,
-  ImageSquare,
   SlidersHorizontal,
 } from "@phosphor-icons/react";
 import {
@@ -257,6 +256,7 @@ export function Viewport({
 }: ViewportProps) {
   const {
     store: clientStore,
+    getWorkspace,
     setViewportFeed,
     command,
     upload,
@@ -381,8 +381,7 @@ export function Viewport({
   const [captureTick, setCaptureTick] = useState(0);
   const [playReady, setPlayReady] = useState(false);
   const [syncTick, setSyncTick] = useState(0);
-  const [showInput, setShowInput] = useState(false);
-  const [inputOpacity, setInputOpacity] = useState(75);
+  const [inputOpacityPreview, setInputOpacityPreview] = useState<number>();
   const viewingId = workspace.settings.viewingCameraId;
   const compared = useMemo(
     () =>
@@ -392,9 +391,6 @@ export function Viewport({
   useEffect(() => {
     if (runtimeRef.current?.atlasMove.active) cancelAtlasMove.current();
   }, [viewingId, playing, previewCamera]);
-  useEffect(() => {
-    setShowInput(false);
-  }, [viewingId]);
   const [pivotPlacement, setPivotPlacement] =
     useState<PivotPlacement>("center");
   const [gizmoSpace, setGizmoSpace] = useState<GizmoSpace>("world");
@@ -1596,8 +1592,28 @@ export function Viewport({
     }
   };
   const display = workspace.settings.display;
+  const inputOpacity = inputOpacityPreview ?? display.inputOpacity;
+  const previewInputOpacity = (opacity: number) => {
+    const currentDisplay = getWorkspace().settings.display;
+    setInputOpacityPreview(
+      opacity === currentDisplay.inputOpacity ? undefined : opacity,
+    );
+    runtimeRef.current?.graph.setDisplay({
+      ...currentDisplay,
+      inputOpacity: opacity,
+    });
+  };
+  const commitInputOpacity = (opacity: number) => {
+    void updateDisplay({ inputOpacity: opacity }).finally(() => {
+      setInputOpacityPreview((preview) =>
+        preview === opacity ? undefined : preview,
+      );
+      runtimeRef.current?.graph.setDisplay(getWorkspace().settings.display);
+    });
+  };
+
   const updateDisplay = (patch: Partial<typeof display>) =>
-    void commandRef
+    commandRef
       .current({
         type: "workspace.update",
         settings: { display: patch },
@@ -1786,78 +1802,6 @@ export function Viewport({
             </IconButton>
           </Tooltip>
           <Popover.Root>
-            <Tooltip delayDuration={0} content="Image display">
-              <Popover.Trigger>
-                <IconButton
-                  size="1"
-                  variant="surface"
-                  color="gray"
-                  aria-label="Image display"
-                >
-                  <ImageSquare />
-                </IconButton>
-              </Popover.Trigger>
-            </Tooltip>
-            <Popover.Content size="1" width="220px">
-              <Flex direction="column" gap="3">
-                <Flex justify="between" align="center">
-                  <Text size="1">RGB planes</Text>
-                  <Tooltip delayDuration={0} content="RGB planes">
-                    <Switch
-                      size="1"
-                      aria-label="RGB planes"
-                      checked={display.showImages}
-                      onCheckedChange={(showImages) =>
-                        updateDisplay({ showImages })
-                      }
-                    />
-                  </Tooltip>
-                </Flex>
-                <Flex direction="column" gap="1">
-                  <Text size="1" color="gray">
-                    Opacity {Math.round(display.imageOpacity * 100)}%
-                  </Text>
-                  <DisplaySlider
-                    label="Image opacity"
-                    value={display.imageOpacity}
-                    min={0}
-                    max={1}
-                    step={0.01}
-                    onPreview={(imageOpacity) =>
-                      runtimeRef.current?.graph.setDisplay({
-                        ...display,
-                        imageOpacity,
-                      })
-                    }
-                    onCommit={(imageOpacity) => updateDisplay({ imageOpacity })}
-                  />
-                </Flex>
-                <Flex direction="column" gap="1">
-                  <Text size="1" color="gray">
-                    Frustum depth {display.imageDistance.toFixed(2)}
-                  </Text>
-                  <DisplaySlider
-                    label="Frustum and image depth"
-                    value={display.imageDistance}
-                    min={0.1}
-                    max={10}
-                    step={0.05}
-                    onPreview={(imageDistance) =>
-                      runtimeRef.current?.graph.setDisplay({
-                        ...display,
-                        imageDistance,
-                      })
-                    }
-                    onCommit={(imageDistance) =>
-                      updateDisplay({ imageDistance })
-                    }
-                  />
-                </Flex>
-              </Flex>
-            </Popover.Content>
-          </Popover.Root>
-
-          <Popover.Root>
             <Tooltip delayDuration={0} content="Scene display">
               <Popover.Trigger>
                 <IconButton
@@ -1945,40 +1889,33 @@ export function Viewport({
                         asset={compared.asset}
                       />
                     </div>
-                    <Flex justify="between" align="center">
-                      <Text size="1">Input image</Text>
-                      <Switch
-                        size="1"
-                        aria-label="Input image"
-                        checked={showInput}
-                        onCheckedChange={setShowInput}
-                      />
-                    </Flex>
-                    <label>
-                      <Flex as="span" justify="between" align="center">
-                        <Text size="1" color="gray">
-                          Input opacity
-                        </Text>
-                        <Text size="1" color="gray">
-                          {inputOpacity}%
-                        </Text>
-                      </Flex>
-                      <input
-                        className="frame-input-opacity"
-                        type="range"
-                        aria-label="Input opacity"
-                        aria-valuetext={`${inputOpacity}%`}
-                        min={0}
-                        max={100}
-                        step={1}
-                        value={inputOpacity}
-                        onChange={(event) =>
-                          setInputOpacity(event.currentTarget.valueAsNumber)
-                        }
-                      />
-                    </label>
                   </Flex>
                 )}
+                <Flex justify="between" align="center">
+                  <Text size="1">Input image</Text>
+                  <Switch
+                    size="1"
+                    aria-label="Input image"
+                    checked={display.showInput}
+                    onCheckedChange={(showInput) =>
+                      updateDisplay({ showInput })
+                    }
+                  />
+                </Flex>
+                <Flex direction="column" gap="1">
+                  <Text size="1" color="gray">
+                    Input opacity {Math.round(inputOpacity * 100)}%
+                  </Text>
+                  <DisplaySlider
+                    label="Input opacity"
+                    value={display.inputOpacity}
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    onPreview={previewInputOpacity}
+                    onCommit={commitInputOpacity}
+                  />
+                </Flex>
                 <Flex justify="between" align="center">
                   <Text size="1">Standalone cameras</Text>
                   <Tooltip
@@ -1994,6 +1931,27 @@ export function Viewport({
                       }
                     />
                   </Tooltip>
+                </Flex>
+                <Flex direction="column" gap="1">
+                  <Text size="1" color="gray">
+                    Frustum depth {display.imageDistance.toFixed(2)}
+                  </Text>
+                  <DisplaySlider
+                    label="Frustum and image depth"
+                    value={display.imageDistance}
+                    min={0.1}
+                    max={10}
+                    step={0.05}
+                    onPreview={(imageDistance) =>
+                      runtimeRef.current?.graph.setDisplay({
+                        ...display,
+                        imageDistance,
+                      })
+                    }
+                    onCommit={(imageDistance) =>
+                      updateDisplay({ imageDistance })
+                    }
+                  />
                 </Flex>
                 <Flex justify="between" align="center">
                   <Text size="1">Frame thumbnails</Text>
@@ -2109,12 +2067,12 @@ export function Viewport({
         {!playing &&
           !movingAtlasCamera &&
           compared &&
-          showInput &&
+          display.showInput &&
           referenceScale && (
             <div
               className="viewport-reference-image"
               style={{
-                opacity: inputOpacity / 100,
+                opacity: inputOpacity,
                 left: frame.left,
                 top: frame.top,
                 width: frame.width,

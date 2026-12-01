@@ -53,9 +53,8 @@ async function render(
       workspace.settings.atlas.soloIds = [];
       workspace.settings.display = {
         ...workspace.settings.display,
-        showImages: input.setOnly
-          ? workspace.settings.display.showImages
-          : false,
+        showInput:
+          input.setOnly === true && workspace.settings.display.showInput,
         showFrustums: false,
         showPoints: true,
       };

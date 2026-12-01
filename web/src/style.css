@@ -2059,42 +2059,6 @@ button {
 .view-frame-actions .frame-badge button[aria-pressed="true"] {
   background: transparent;
 }
-.frame-input-opacity {
-  width: 100%;
-  height: 22px;
-  margin: 0;
-}
-@media (forced-colors: none) {
-  .frame-input-opacity {
-    appearance: none;
-    padding: 0;
-    background: transparent;
-    color: var(--accent);
-  }
-  .frame-input-opacity::-webkit-slider-runnable-track {
-    height: 2px;
-    background: var(--dim);
-  }
-  .frame-input-opacity::-moz-range-track {
-    height: 2px;
-    background: var(--dim);
-  }
-  .frame-input-opacity::-webkit-slider-thumb {
-    appearance: none;
-    width: 8px;
-    height: 8px;
-    margin-top: -3px;
-    border-radius: 50%;
-    background: currentColor;
-  }
-  .frame-input-opacity::-moz-range-thumb {
-    width: 8px;
-    height: 8px;
-    border: 0;
-    border-radius: 50%;
-    background: currentColor;
-  }
-}
 .frame-edit {
   display: grid;
   gap: 6px;

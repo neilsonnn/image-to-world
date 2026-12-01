@@ -225,6 +225,12 @@ export class WorkspaceStore {
     if (!job) throw new Error("Unknown job " + id);
     return this.files.load(job);
   }
+  readReferenceCaption(hash: string) {
+    return this.files.readReferenceCaption(hash);
+  }
+  saveReferenceCaption(hash: string, caption: string) {
+    return this.files.saveReferenceCaption(hash, caption);
+  }
   private publish(next: Workspace, patches: FieldPatch[]) {
     const base = this.state.revision;
     const visible = patches

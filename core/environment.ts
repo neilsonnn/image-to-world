@@ -4,6 +4,8 @@ import { z } from "zod";
 // Suggestions for an empty config, not an allowlist of supported variable names.
 export const environmentDefaults: Record<string, string> = {
   WLT_API_KEY: "",
+  WLT_API_BASE_URL: "",
+  WLT_ATLAS_COMPOSE_PROMPT: "",
   FAL_KEY: "",
 };
 

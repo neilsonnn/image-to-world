@@ -93,6 +93,7 @@ export const jobNames: Record<JobInput["kind"], string> = {
   pose: "Pose images",
   reconstruct: "Reconstruct depth",
   atlas: "Render view",
+  atlasCompose: "Compose Atlas prompt",
   video: "Render video",
   splats: "Reconstruct splats",
   fal: "Run model",

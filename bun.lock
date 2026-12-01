@@ -13,7 +13,7 @@
         "@sparkjsdev/spark": "^2.0.0",
         "@tanstack/react-router": "^1.170.41",
         "@tanstack/react-start": "^1.168.60",
-        "@worldlabsai/client": "0.7.0",
+        "@worldlabsai/client": "0.8.0-next.0",
         "playwright-core": "1.58.2",
         "react": "^19.2.0",
         "react-dom": "^19.2.0",
@@ -447,7 +447,7 @@
 
     "@webgpu/types": ["@webgpu/types@0.1.72", "", {}, "sha512-0cF7RFM2edNoiIS1ODJp0/Gzv4/xSXhwoR0YCza+OWpJWtn4wmo9DvK91aLlH9+uUnwIriP7ZiC3WitmyhuzBw=="],
 
-    "@worldlabsai/client": ["@worldlabsai/client@0.7.0", "", {}, "sha512-ffzHm3infXLZ0d+kj4iDC2+awSxUJf0oJFkpmYZdWVk1WVwwiJHONZkgpYi5W2pmWSJWNWzGyVrhiqkrs9q5rQ=="],
+    "@worldlabsai/client": ["@worldlabsai/client@0.8.0-next.0", "", {}, "sha512-lKwfWOOWDOR91hHm652bq0AMIDAgPJPc/PXqCPfbq8bv06z1Is8PLZ2a+WpXCcD5IZSzX1ctbtvoC46/R7jyig=="],
 
     "ansis": ["ansis@4.4.0", "", {}, "sha512-9k3v7xcHwgdO/DruxGIg4HtjvlAZlcnsX/mzqUb1t3NkYnl9kK2UJ+Gq0io+vQf7iT//BD/HB/NBkUR1LWxoeA=="],
 

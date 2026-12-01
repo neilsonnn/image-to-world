@@ -12,6 +12,7 @@ import { createFalClient } from "@fal-ai/client";
 import {
   assetRef,
   createClient,
+  type AtlasComposePromptRequest,
   type AtlasGenerateRequest,
   type Images2PosedRGBDPerImageResult,
   type Images2PosedRGBDRequest,
@@ -50,6 +51,50 @@ function required(name: string) {
   if (!value)
     throw new Error(`Add ${name} in Settings → Environment variables`);
   return value;
+}
+
+export async function buildAtlasComposition(
+  store: WorkspaceStore,
+  job: Job,
+  client: ReturnType<typeof worldLabs>,
+  signal: AbortSignal,
+) {
+  if (job.input.kind !== "atlasCompose")
+    throw new Error("Expected a caption job");
+  const references: TaskAsset[] = [];
+  const referenceCaptions: string[] = [];
+  const newHashes: string[] = [];
+  const seen = new Set<string>();
+  for (const id of job.input.assetIds) {
+    const hash = job.pinnedAssets?.[id]?.hash;
+    if (!hash) throw new Error("Atlas caption reference was not pinned");
+    if (seen.has(hash)) continue;
+    seen.add(hash);
+    const cached = await store.readReferenceCaption(hash);
+    if (cached) {
+      referenceCaptions.push(cached);
+      continue;
+    }
+    const { file, asset } = await store.assetFile(id);
+    if (asset.kind !== "image")
+      throw new Error("Atlas captioning requires RGB images");
+    references.push(
+      assetRef(
+        await client.assets.upload(Bun.file(file), {
+          displayName: asset.name,
+          mimeType: asset.mimeType,
+          signal,
+        }),
+      ),
+    );
+    newHashes.push(hash);
+  }
+  const body: AtlasComposePromptRequest = {
+    prompt: job.input.prompt || null,
+    references,
+    referenceCaptions,
+  };
+  return { body, newHashes };
 }
 
 export async function buildWorldLabsRequest(

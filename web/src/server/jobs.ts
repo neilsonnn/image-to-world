@@ -36,19 +36,24 @@ import {
   spatialContextFrames,
 } from "../../../core/captures";
 import { identity, type Camera } from "../../../core/schema";
-import type {
-  AtlasGenerateRequest,
-  AtlasGenerateResponse,
-  Images2PosedRGBDRequest,
-  Images2PosedRGBDPerImageResult,
-  Images2PosedRGBDResponse,
-  PosedImages2SplatsRequest,
-  PosedImages2SplatsResponse,
+import {
+  ApiError,
+  type AtlasGenerateRequest,
+  type AtlasGenerateResponse,
+  type Images2PosedRGBDRequest,
+  type Images2PosedRGBDPerImageResult,
+  type Images2PosedRGBDResponse,
+  type PosedImages2SplatsRequest,
+  type PosedImages2SplatsResponse,
 } from "@worldlabsai/client";
 import { randomUUID } from "node:crypto";
 import {
   cameraFromWorld,
   cameraMatrix,
+  cameraNodeData,
+  atlasCamera,
+  matrixTransform,
+  worldMatrix,
   samplePath,
   spansBaseline,
 } from "../../../core/cameras";
@@ -65,6 +70,7 @@ import {
 import { renderImageDraft, preserveUnchangedPixels } from "./image-edit";
 import {
   buildWorldLabsRequest,
+  buildAtlasComposition,
   downloadTaskAsset,
   falClient,
   falOutputs,
@@ -74,6 +80,8 @@ import {
 } from "./providers";
 import type { WorkspaceStore } from "./store";
 import { encodeVideo, ffmpegPath } from "./video";
+import { environmentValue } from "./environment";
+import { sessionFormat } from "../../../core/formats";
 
 export class JobRunner {
   private active = new Map<string, AbortController>();
@@ -123,9 +131,15 @@ export class JobRunner {
     const parsed = jobInputSchema.parse(input);
     if (parsed.kind === "image") falClient();
     if (
-      ["pose", "reconstruct", "atlas", "splats", "video", "image"].includes(
-        parsed.kind,
-      )
+      [
+        "pose",
+        "reconstruct",
+        "atlas",
+        "atlasCompose",
+        "splats",
+        "video",
+        "image",
+      ].includes(parsed.kind)
     )
       worldLabs();
     if (comparison && parsed.kind !== "atlas")
@@ -391,7 +405,17 @@ export class JobRunner {
     const jobIds: [string, string] | [string] = comparison
       ? [id, comparison.jobId]
       : [id];
-    await this.store.updateSceneAndJobs(jobIds, (state) => {
+    const compositionJobId =
+      comparison &&
+      environmentValue("WLT_ATLAS_COMPOSE_PROMPT") === "1" &&
+      (comparison.updateCaption ||
+        snapshot.settings.enhancedCaption?.prompt !== comparison.caption)
+        ? `${id}-compose`
+        : undefined;
+    const submittedIds = compositionJobId
+      ? [compositionJobId, ...jobIds]
+      : jobIds;
+    await this.store.updateSceneAndJobs(submittedIds, (state) => {
       checkPreconditions(state, context);
       if (state.jobs[id]) return;
       if (jobIds.length === 2 && state.atlasRound && !state.atlasRound.decision)
@@ -484,6 +508,39 @@ export class JobRunner {
       if (comparison && jobIds.length === 2 && parsed.kind === "atlas") {
         const second = jobIds[1];
         job.choiceRoundId = id;
+        job.compositionJobId = compositionJobId;
+        if (compositionJobId) {
+          const assetIds = [
+            ...new Set(
+              parsed.nodeIds.map(
+                (nodeId) => captureFrame(snapshot, nodeId).asset.id,
+              ),
+            ),
+          ].slice(0, 32);
+          const rgbPins = Object.fromEntries(
+            assetIds.map((assetId) => [assetId, pinnedAssets[assetId]]),
+          );
+          const compositionJob: Job = {
+            id: compositionJobId,
+            input: {
+              kind: "atlasCompose",
+              assetIds,
+              prompt: comparison.caption,
+            },
+            pinnedAssets: rgbPins,
+            contextSnapshot: frozenContext(snapshot, {}, rgbPins),
+            actorId: job.actorId,
+            requestId: job.requestId,
+            status: "queued",
+            createdAt: job.createdAt,
+            updatedAt: job.updatedAt,
+            message: "Queued",
+            outputAssetIds: [],
+            applyRoots: [],
+            appliedTargets: [],
+          };
+          state.jobs[compositionJobId] = compositionJob;
+        }
         const alternate: Job = {
           ...job,
           id: second,
@@ -491,6 +548,43 @@ export class JobRunner {
           input: { ...parsed, seed: parsed.seed + 1 },
         };
         state.jobs[second] = alternate;
+        const previousCameraId = state.atlasRound?.placement?.nodeId;
+        const previous = previousCameraId
+          ? state.nodes[previousCameraId]
+          : undefined;
+        const placementCamera =
+          previous?.kind === "camera" ? previous : undefined;
+        const nodeId = placementCamera?.id ?? `node_${randomUUID()}`;
+        const target = atlasCamera(parsed.cameras[0], sessionFormat(snapshot));
+        const from =
+          (placementCamera && sceneCamera(state, nodeId)) ||
+          currentCamera(state);
+        const cameraData = cameraNodeData(target);
+        if (placementCamera?.parentId)
+          cameraData.transform = matrixTransform(
+            worldMatrix(state.nodes[placementCamera.parentId], state.nodes)
+              .invert()
+              .multiply(cameraMatrix(target)),
+          );
+        applyCommand(
+          state,
+          {
+            type: "nodes.put",
+            nodes: [
+              placementCamera
+                ? { ...placementCamera, ...cameraData }
+                : {
+                    id: nodeId,
+                    kind: "camera",
+                    name: "Atlas placement",
+                    parentId: null,
+                    visible: true,
+                    ...cameraData,
+                  },
+            ],
+          },
+          { preserveSelection: true },
+        );
         state.atlasRound = {
           id,
           caption: comparison.caption,
@@ -498,11 +592,17 @@ export class JobRunner {
           requestText: comparison.requestText,
           updateCaption: comparison.updateCaption,
           jobIds,
+          placement: {
+            nodeId,
+            from,
+            target,
+            captionEpoch: snapshot.settings.captionEpoch ?? 0,
+          },
         };
       }
       if (!parentJob) claimResultTargets(state, job);
     });
-    for (const jobId of jobIds)
+    for (const jobId of submittedIds)
       this.reportJob(this.store.current.jobs[jobId], "summary");
     this.pump();
     return id;
@@ -641,6 +741,18 @@ export class JobRunner {
       ["render", "fit", "probe"].includes(kind);
     for (const job of Object.values(jobs)) {
       if (job.status !== "queued") continue;
+      const composition = job.compositionJobId
+        ? jobs[job.compositionJobId]
+        : undefined;
+      if (composition?.status === "queued" || composition?.status === "running")
+        continue;
+      if (
+        job.input.kind === "atlasCompose" &&
+        [...this.active.keys()].some(
+          (id) => jobs[id].input.kind === "atlasCompose",
+        )
+      )
+        continue;
       const rendering = renders(job.input.kind);
       const activeInSlot = [...this.active.keys()].filter(
         (id) => renders(jobs[id].input.kind) === rendering,
@@ -744,7 +856,9 @@ export class JobRunner {
       const assets: Asset[] = [];
       const addedNodes: string[] = [];
       let enhancedViewCaption: string | undefined;
-      if (job.input.kind === "render")
+      if (job.input.kind === "atlasCompose") {
+        enhancedViewCaption = await this.composeAtlasPrompt(job, signal);
+      } else if (job.input.kind === "render")
         assets.push(...(await this.renderer.render(job, signal)));
       if (job.input.kind === "probe")
         assets.push(
@@ -1024,6 +1138,14 @@ export class JobRunner {
         job.input.kind === "splats"
       ) {
         const client = worldLabs();
+        if (job.compositionJobId) {
+          const composed = this.store.current.jobs[job.compositionJobId];
+          if (composed?.status !== "succeeded" || !composed.enhancedViewCaption)
+            throw new Error(
+              composed?.error ?? "Atlas prompt composition did not finish",
+            );
+          enhancedViewCaption = composed.enhancedViewCaption;
+        }
         let operation;
         if (job.remoteId)
           operation = await client.operations.get(job.remoteId, { signal });
@@ -1038,6 +1160,12 @@ export class JobRunner {
                 : this.store.current,
               signal,
             ));
+          if (job.input.kind === "atlas" && enhancedViewCaption) {
+            Object.assign(request, {
+              prompt: enhancedViewCaption,
+              enhancePrompt: false,
+            });
+          }
           job.request = request;
           await this.patch(id, {
             request,
@@ -1083,7 +1211,7 @@ export class JobRunner {
           const enhanced = request?.enhancePrompt
             ? response.promptUsed?.trim()
             : undefined;
-          if (job.choiceRoundId) enhancedViewCaption = enhanced;
+          if (job.choiceRoundId) enhancedViewCaption ??= enhanced;
           else if (enhanced) {
             await this.store.updateScene((state) => {
               if (state.jobs[id].status === "cancelled") return;
@@ -1308,6 +1436,11 @@ export class JobRunner {
     const job = this.store.current.jobs[id];
     if (!job || !["failed", "cancelled"].includes(job.status))
       throw new Error("Only failed or cancelled jobs can be retried");
+    const composition = job.compositionJobId
+      ? this.store.current.jobs[job.compositionJobId]
+      : undefined;
+    if (composition?.status === "failed" || composition?.status === "cancelled")
+      await this.retry(composition.id);
     if (
       (job.input.kind === "fal" ||
         job.input.kind === "nano" ||
@@ -1337,5 +1470,58 @@ export class JobRunner {
       controller.abort(new Error("Server is stopping"));
     await Promise.allSettled([...this.running]);
     await this.renderer.close();
+  }
+
+  private async composeAtlasPrompt(job: Job, signal: AbortSignal) {
+    const client = worldLabs();
+    const request =
+      (job.request as
+        Awaited<ReturnType<typeof buildAtlasComposition>> | undefined) ??
+      (await buildAtlasComposition(this.store, job, client, signal));
+    await this.patch(job.id, { request, message: "Composing Atlas prompt" });
+    try {
+      const operation = job.remoteId
+        ? await client.operations.get(job.remoteId, { signal })
+        : await client.tasks.atlasComposePrompt(request.body, {
+            idempotencyKey: job.id,
+            signal,
+          });
+      if (!job.remoteId) await this.patch(job.id, { remoteId: operation.id });
+      const completed = await client.operations.wait(operation, {
+        signal,
+        retryNetworkErrors: true,
+      });
+      if (completed.error)
+        throw new Error(
+          completed.error.message ?? "Atlas prompt composition failed",
+        );
+      const prompt = completed.response?.enhancedPrompt;
+      const captions = completed.response?.referenceCaptions;
+      if (
+        typeof prompt !== "string" ||
+        !prompt.trim() ||
+        !Array.isArray(captions) ||
+        captions.length !== request.newHashes.length ||
+        captions.some(
+          (caption) =>
+            typeof caption !== "string" ||
+            !caption.trim() ||
+            caption.length > 4500,
+        )
+      )
+        throw new Error("Atlas returned an incomplete prompt composition");
+      await Promise.all(
+        request.newHashes.map((hash, i) =>
+          this.store.saveReferenceCaption(hash, captions[i]),
+        ),
+      );
+      return prompt;
+    } catch (error) {
+      if (error instanceof ApiError && error.response.status === 404)
+        throw new Error(
+          "Atlas prompt composition requires beta access for this key and API base URL",
+        );
+      throw error;
+    }
   }
 }

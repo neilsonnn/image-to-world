@@ -331,13 +331,15 @@ export class CommandService {
             settings.enhancedCaption = null;
             settings.captionEpoch = (settings.captionEpoch ?? 0) + 1;
           }
-          const enhanced = state.jobs[jobId].enhancedViewCaption;
-          if (enhanced)
-            settings.enhancedCaption = {
-              prompt: round.caption,
-              text: enhanced,
-            };
         }
+        const enhanced = state.jobs[jobId].enhancedViewCaption;
+        if (
+          enhanced &&
+          (round.updateCaption ||
+            (settings.prompt === round.caption &&
+              (settings.captionEpoch ?? 0) === round.placement?.captionEpoch))
+        )
+          settings.enhancedCaption = { prompt: round.caption, text: enhanced };
         const edit = state.undo.at(-1)!;
         Object.assign(edit, {
           actorId: context.actorId,

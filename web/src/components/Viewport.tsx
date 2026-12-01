@@ -45,6 +45,7 @@ import {
 } from "../../../core/captures";
 import { collectionDragPayload, endCollectionDrag } from "../lib/drag";
 import { SceneRenderer } from "../lib/scene-renderer";
+import { AtlasCameraTrail } from "../lib/atlas-camera-trail";
 import type { WebGPURenderer } from "three/webgpu";
 import {
   Crosshair,
@@ -264,6 +265,7 @@ export function Viewport({
       "nodes",
       "assets",
       "jobs",
+      "atlasRound",
       "selection",
       "primaryId",
       "imageDrafts",
@@ -311,6 +313,19 @@ export function Viewport({
   const goToActivity = useRef<(activity: Activity) => boolean>(() => false);
   const following = useClientState((s) => !!s.followAgentEdits);
   const labelsRef = useRef<HTMLDivElement>(null);
+  const atlasTrailRef = useRef<HTMLCanvasElement>(null);
+  const round = workspace.atlasRound;
+  const generatingAtlas =
+    !!round?.placement &&
+    !round.decision &&
+    round.jobIds.some((id) =>
+      ["queued", "running"].includes(workspace.jobs[id]?.status),
+    );
+  const compositionId =
+    round && workspace.jobs[round.jobIds[0]]?.compositionJobId;
+  const composingAtlas =
+    compositionId &&
+    ["queued", "running"].includes(workspace.jobs[compositionId]?.status);
   const slugs = useMemo(() => frameSlugs(workspace.nodes), [workspace.nodes]);
   const hostRef = useRef<HTMLDivElement>(null);
   const runtimeRef = useRef<Runtime | undefined>(undefined);
@@ -475,6 +490,7 @@ export function Viewport({
     if (!host) return;
 
     const scene = new Scene();
+    const atlasTrail = new AtlasCameraTrail();
     const surface = new SceneRenderer(false, (detail) =>
       errorRef.current(detail),
     );
@@ -919,6 +935,17 @@ export function Viewport({
         transform.update();
       }
       graph.update();
+      const placement = workspaceRef.current.atlasRound?.placement;
+      if (atlasTrailRef.current && placement && !runtime.play) {
+        camera.updateMatrixWorld();
+        atlasTrail.draw(
+          atlasTrailRef.current,
+          placement,
+          camera,
+          now,
+          motion.matches,
+        );
+      }
       if (labelsRef.current)
         positionFrameLabels(labelsRef.current, graph, camera);
       if (cursorLayer.current && !runtime.play)
@@ -1876,6 +1903,21 @@ export function Viewport({
         </div>
       )}
       <div ref={hostRef} className="viewport-canvas">
+        {!playing && generatingAtlas && (
+          <>
+            <canvas
+              className="atlas-camera-trail"
+              aria-hidden="true"
+              ref={atlasTrailRef}
+            />
+            <div className="atlas-camera-status" role="status">
+              <span aria-hidden="true" />
+              {composingAtlas
+                ? "Composing Atlas prompt"
+                : "Generating Atlas views"}
+            </div>
+          </>
+        )}
         {!playing && (
           <AgentCursors layer={cursorLayer} anchors={cursorAnchors} />
         )}

@@ -26,7 +26,7 @@ export function AtlasChoices() {
   const phase = round?.phase;
   useEffect(() => {
     setError("");
-    setOpen(phase === "generating" || phase === "review" || phase === "failed");
+    setOpen(phase === "review" || phase === "failed");
   }, [id, phase]);
 
   if (!round || round.decision) return null;

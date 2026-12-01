@@ -479,6 +479,11 @@ const atlasInputSchema = z.object({
   returnDepth: z.boolean().default(true),
   seed: number.int().default(42),
 });
+const atlasComposeInputSchema = z.object({
+  kind: z.literal("atlasCompose"),
+  assetIds: z.array(z.string()).min(1).max(32),
+  prompt: z.string(),
+});
 const splatsInputSchema = z.object({
   kind: z.literal("splats"),
   nodeIds: z.array(z.string()).min(1),
@@ -544,6 +549,7 @@ export const jobInputSchema = z.discriminatedUnion("kind", [
   imageInputSchema,
   poseInputSchema,
   atlasInputSchema,
+  atlasComposeInputSchema,
   splatsInputSchema,
   videoInputSchema,
   falInputSchema,
@@ -612,6 +618,7 @@ export const jobSchema = z.object({
   extractedFrameIds: z.array(z.string()).optional(),
   sourceFrameAssetIds: z.array(z.string()).optional(),
   choiceRoundId: z.string().optional(),
+  compositionJobId: z.string().optional(),
   enhancedViewCaption: z.string().optional(),
   frameIndices: z.array(number.int().nonnegative()).optional(),
   cameras: z.array(cameraSchema).optional(),
@@ -647,6 +654,7 @@ export const jobSummarySchema = jobSchema
       imageInputSchema.pick({ kind: true, model: true, nodeIds: true }),
       poseInputSchema.pick({ kind: true, nodeIds: true }),
       atlasInputSchema.pick({ kind: true, nodeIds: true }),
+      atlasComposeInputSchema.pick({ kind: true }),
       splatsInputSchema.pick({ kind: true, nodeIds: true, refine: true }),
       videoInputSchema,
       falInputSchema.pick({ kind: true, model: true, buildKey: true }),
@@ -685,6 +693,14 @@ export const atlasRoundSchema = z.object({
   requestText: z.string().trim().min(1).optional(),
   updateCaption: z.boolean().optional(),
   jobIds: z.tuple([z.string(), z.string()]),
+  placement: z
+    .object({
+      nodeId: z.string(),
+      from: cameraSchema,
+      target: cameraSchema,
+      captionEpoch: number.int().nonnegative(),
+    })
+    .optional(),
   decision: z
     .discriminatedUnion("kind", [
       z.object({

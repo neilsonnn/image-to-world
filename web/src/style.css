@@ -376,65 +376,42 @@ button {
   overflow: hidden;
   background: var(--viewport-background);
 }
-.atlas-camera-trail,
-.atlas-camera-status {
-  position: absolute;
-  pointer-events: none;
-  z-index: 4;
-}
 .atlas-camera-trail {
+  position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
+  pointer-events: none;
+  z-index: 4;
 }
-.atlas-camera-status {
-  top: clamp(
-    var(--floating-toolbar-edge),
-    var(--atlas-status-y, var(--floating-toolbar-edge)),
-    calc(100% - 34px)
-  );
-  left: clamp(
-    min(45%, 156px),
-    var(--atlas-status-x, 50%),
-    max(55%, calc(100% - 156px))
-  );
+.atlas-viewfinder {
+  position: absolute;
+  z-index: 6;
+  bottom: var(--floating-toolbar-edge);
+  left: 50%;
   transform: translateX(-50%);
   display: flex;
-  align-items: center;
   gap: 4px;
-  max-width: calc(100% - 2 * var(--floating-toolbar-edge));
+  align-items: center;
+  width: min(440px, calc(100% - 2 * var(--floating-toolbar-edge)));
   white-space: nowrap;
 }
-.atlas-camera-status-badge {
-  display: flex;
-  align-items: center;
-  gap: 5px;
+.view-frame-actions ~ .atlas-viewfinder {
+  bottom: calc(var(--floating-toolbar-edge) + var(--control-height) + 10px);
+}
+.atlas-viewfinder-prompt {
+  flex: 1 1 200px;
   min-width: 0;
-  background: var(--surface-2);
-  color: var(--text);
-  border: 1px solid var(--line);
-  border-radius: var(--control-radius);
-  padding: 4px 8px;
-  font-size: 11px;
 }
-.atlas-camera-status-badge svg {
-  width: 13px;
-  height: 13px;
-  flex-shrink: 0;
-}
-.atlas-camera-status-badge span {
-  overflow: hidden;
+.atlas-viewfinder-prompt input {
   text-overflow: ellipsis;
 }
-.atlas-camera-status-placing svg {
+.atlas-stage-icon[data-progress="idle"] {
+  opacity: 0.4;
+}
+.atlas-stage-icon[data-progress="active"] {
   color: #82e8de;
   animation: atlas-status-pulse 1.25s ease-in-out infinite;
-}
-.atlas-camera-status-caption svg {
-  color: #f6c883;
-}
-.atlas-camera-status-caption[data-running="true"] svg {
-  animation: atlas-status-pulse 1.25s 0.15s ease-in-out infinite;
 }
 @keyframes atlas-status-pulse {
   50% {
@@ -442,9 +419,17 @@ button {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .atlas-camera-status-badge svg {
+  .atlas-stage-icon {
     animation: none !important;
   }
+}
+.atlas-enhanced-prompt {
+  max-height: 55vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0;
+  font-size: 11px;
 }
 .is-playing .viewport-webgl {
   touch-action: none;

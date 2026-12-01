@@ -104,7 +104,8 @@ const HELP = `image-to-world controls the same filesystem workspace as the brows
   bun run image-to-world context [list|include|exclude|solo|show|hide|freeze|unfreeze] <capture-id>...
   bun run image-to-world path create <camera-id>... [--target-frames 36]
   bun run image-to-world pose <asset-id>... [--camera camera.json]
-  bun run image-to-world atlas pair --camera camera.json --slug garden-steps [--request-text '...'] [--prompt '...'] [<frame-id>...] [--seed n] [--wait]
+  bun run image-to-world atlas stage [--camera camera.json] [--prompt '...']
+  bun run image-to-world atlas pair [--camera camera.json] --slug garden-steps [--request-text '...'] [--prompt '...'] [<frame-id>...] [--seed n] [--wait]
   bun run image-to-world atlas round [--wait] [--timeout seconds]  Read the current comparison or wait for the editor's choice
   bun run image-to-world atlas [--depth] [--camera camera.json] [--path path-id] [--prompt '...']
   bun run image-to-world splats [capture-id...] [--path path-id] [--prompt '...'] [--refine]
@@ -1118,12 +1119,28 @@ export async function run(argv: string[]) {
         ? { placement: cameraSchema.parse(await jsonFile(values.camera)) }
         : {}),
     });
-  else if (action === "atlas" && sub === "pair")
+  else if (action === "atlas" && sub === "stage") {
+    if (!values.camera && values.prompt === undefined)
+      throw new Error("Supply --camera or --prompt to stage a shot");
+    output(
+      await command({
+        type: "workspace.update",
+        settings: {
+          atlasDraft: {
+            ...(values.camera
+              ? { camera: cameraSchema.parse(await jsonFile(values.camera)) }
+              : {}),
+            ...(values.prompt !== undefined ? { prompt: values.prompt } : {}),
+          },
+        },
+      }),
+    );
+  } else if (action === "atlas" && sub === "pair")
     await generate({
       kind: "view.pair",
-      camera: cameraSchema.parse(
-        await jsonFile(need(values.camera, "--camera camera.json")),
-      ),
+      camera: values.camera
+        ? cameraSchema.parse(await jsonFile(values.camera))
+        : undefined,
       prompt: values.prompt,
       requestText: values["request-text"],
       frameSlug: need(values.slug, "--slug garden-steps"),

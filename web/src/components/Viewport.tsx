@@ -5,6 +5,7 @@ import {
 } from "../../../core/reference-comparison";
 import { ViewportFeed } from "./ViewportFeed";
 import { AgentCursors } from "./AgentCursors";
+import { AtlasViewfinder } from "./AtlasViewfinder";
 import type { Activity } from "../../../core/activity";
 import {
   AgentPresence,
@@ -42,6 +43,7 @@ import {
   sceneCamera,
   selectedPath,
   spatialContextFieldOfView,
+  spatialContextFrames,
 } from "../../../core/captures";
 import { collectionDragPayload, endCollectionDrag } from "../lib/drag";
 import { SceneRenderer } from "../lib/scene-renderer";
@@ -49,9 +51,9 @@ import {
   AtlasCameraTrail,
   atlasCameraTravelMs,
 } from "../lib/atlas-camera-trail";
+import { AtlasMove } from "../lib/atlas-move";
 import type { WebGPURenderer } from "three/webgpu";
 import {
-  Aperture,
   Crosshair,
   FrameCorners,
   Gear,
@@ -59,7 +61,6 @@ import {
   ListBullets,
   ImageSquare,
   SlidersHorizontal,
-  TextAa,
 } from "@phosphor-icons/react";
 import {
   Button,
@@ -107,7 +108,7 @@ import {
   type PivotPlacement,
   type GizmoSpace,
 } from "../../../core/gizmo";
-import { transformNodes } from "../../../core/cameras";
+import { transformNodes, worldMatrix } from "../../../core/cameras";
 import {
   assetUrl,
   type Camera,
@@ -133,6 +134,7 @@ type Runtime = {
   renderer: WebGPURenderer;
   camera: PerspectiveCamera;
   cameraTransition: CameraTransition;
+  atlasMove: AtlasMove;
   fly: FlyControls;
   transform: CombinedTransformControls;
   surface: SceneRenderer;
@@ -295,6 +297,7 @@ export function Viewport({
       "editor2d",
       "seed",
       "enhancePrompt",
+      "atlasDraft",
     ],
   );
   const workspace = useMemo(
@@ -319,7 +322,9 @@ export function Viewport({
   const following = useClientState((s) => !!s.followAgentEdits);
   const labelsRef = useRef<HTMLDivElement>(null);
   const atlasTrailRef = useRef<HTMLCanvasElement>(null);
-  const atlasStatusRef = useRef<HTMLDivElement>(null);
+  const [movingAtlasCamera, setMovingAtlasCamera] = useState(false);
+  const confirmAtlasMove = useRef<() => void>(() => {});
+  const cancelAtlasMove = useRef<() => void>(() => {});
   const latestCameraPlan = useClientState((state) =>
     state.activity?.findLast((event) => event.operation === "camera.solve"),
   );
@@ -339,13 +344,6 @@ export function Viewport({
     round.jobIds.some((id) =>
       ["queued", "running"].includes(workspace.jobs[id]?.status),
     );
-  const compositionId =
-    round && workspace.jobs[round.jobIds[0]]?.compositionJobId;
-  const compositionStatus = compositionId
-    ? workspace.jobs[compositionId]?.status
-    : undefined;
-  const composingAtlas =
-    compositionStatus === "queued" || compositionStatus === "running";
   const generatingRoundId = generatingAtlas ? round?.id : undefined;
   const [arrivedRoundId, setArrivedRoundId] = useState<string>();
   useEffect(() => {
@@ -383,6 +381,9 @@ export function Viewport({
       previewCamera ? undefined : referenceComparison(workspace, viewingId),
     [workspace.assets, workspace.nodes, viewingId, previewCamera],
   );
+  useEffect(() => {
+    if (runtimeRef.current?.atlasMove.active) cancelAtlasMove.current();
+  }, [viewingId, playing, previewCamera]);
   useEffect(() => {
     setShowInput(true);
   }, [viewingId]);
@@ -446,6 +447,7 @@ export function Viewport({
       }
       const runtime = runtimeRef.current;
       if (runtime?.dragging || runtime?.capturing) return;
+      if (runtime?.atlasMove.active) return;
       if (event.key === "Escape") {
         runtime?.fly.stop();
         onPreviewCamera(null);
@@ -586,6 +588,7 @@ export function Viewport({
       () =>
         !runtime.dragging &&
         !runtime.capturing &&
+        !runtime.atlasMove.active &&
         (runtime.play ? !!runtime.play.session : !previewCameraRef.current),
       () => {
         if (!runtime.play) persistCamera();
@@ -595,11 +598,20 @@ export function Viewport({
       },
       host,
     );
+    const cameraTransition = new CameraTransition(camera);
+    const atlasMove = new AtlasMove(
+      renderer.domElement,
+      camera,
+      scene,
+      cameraTransition,
+      (ray) => graph.walkableSurface(ray),
+    );
     const runtime: Runtime = {
       scene,
       renderer,
       camera,
-      cameraTransition: new CameraTransition(camera),
+      cameraTransition,
+      atlasMove,
       fly,
       transform,
       surface,
@@ -735,6 +747,11 @@ export function Viewport({
     };
     const onPointerMove = (event: PointerEvent) => {
       if (runtime.play) return;
+      if (atlasMove.active) {
+        clearHover();
+        atlasMove.look(event);
+        return;
+      }
       if (event.buttons || runtime.dragging || runtime.capturing) {
         clearHover();
         return;
@@ -751,10 +768,15 @@ export function Viewport({
     let pointerDown: Vector2 | undefined;
     const onPointerDown = (event: PointerEvent) => {
       renderer.domElement.focus({ preventScroll: true });
-      if (runtime.play) return;
+      if (runtime.play || atlasMove.active) return;
       pointerDown = new Vector2(event.clientX, event.clientY);
     };
     const onPointerUp = (event: PointerEvent) => {
+      if (atlasMove.active) {
+        if (event.button === 0)
+          atlasMove.walk(performance.now(), motion.matches);
+        return;
+      }
       if (
         runtime.play ||
         !pointerDown ||
@@ -786,7 +808,13 @@ export function Viewport({
     renderer.domElement.addEventListener("pointerdown", onPointerDown);
     renderer.domElement.addEventListener("pointerup", onPointerUp);
     const onDoubleClick = (event: MouseEvent) => {
-      if (runtime.play || runtime.dragging || runtime.capturing) return;
+      if (
+        runtime.play ||
+        atlasMove.active ||
+        runtime.dragging ||
+        runtime.capturing
+      )
+        return;
       const rect = renderer.domElement.getBoundingClientRect();
       const pointer = new Vector2(
         ((event.clientX - rect.left) / rect.width) * 2 - 1,
@@ -864,7 +892,10 @@ export function Viewport({
       const state = workspaceRef.current;
       setViewportSize({ width, height });
       const calibrated =
-        runtime.play || runtime.fly.moving || runtime.persistingCamera
+        runtime.play ||
+        atlasMove.active ||
+        runtime.fly.moving ||
+        runtime.persistingCamera
           ? readViewportCamera(runtime, state)
           : (previewCameraRef.current ??
             (state.settings.viewingCameraId
@@ -900,6 +931,7 @@ export function Viewport({
         !runtime.play &&
         !runtime.capturing &&
         !runtime.dragging &&
+        !atlasMove.active &&
         !runtime.transformPointer &&
         !runtime.fly.active &&
         !runtime.persistingCamera &&
@@ -968,27 +1000,12 @@ export function Viewport({
         transform.update();
       }
       graph.update();
+      atlasMove.update(now);
       const placement = workspaceRef.current.atlasRound?.placement;
       const trailCanvas = atlasTrailRef.current;
-      const atlasStatus = atlasStatusRef.current;
       if (trailCanvas && placement && !runtime.play) {
         camera.updateMatrixWorld();
-        const anchor = atlasTrail.draw(
-          trailCanvas,
-          placement,
-          camera,
-          now,
-          motion.matches,
-        );
-        if (atlasStatus && anchor) {
-          atlasStatus.style.setProperty("--atlas-status-x", `${anchor[0]}px`);
-          atlasStatus.style.setProperty(
-            "--atlas-status-y",
-            `${anchor[1] + 12}px`,
-          );
-        } else atlasStatus?.removeAttribute("style");
-      } else {
-        atlasStatus?.removeAttribute("style");
+        atlasTrail.draw(trailCanvas, placement, camera, now, motion.matches);
       }
       if (labelsRef.current)
         positionFrameLabels(labelsRef.current, graph, camera);
@@ -1050,6 +1067,7 @@ export function Viewport({
       renderer.domElement.removeEventListener("pointerup", onPointerUp);
       renderer.domElement.removeEventListener("dblclick", onDoubleClick);
       runtime.fly.dispose();
+      atlasMove.dispose();
       transform.detach();
       transform.dispose();
       transform.getHelper().removeFromParent();
@@ -1094,6 +1112,7 @@ export function Viewport({
     runtime.camera.far = workspace.settings.viewportOptions.far;
     if (!workspace.settings.viewingCameraId)
       runtime.releasedCameraId = undefined;
+    if (runtime.atlasMove.active) return;
 
     if (runtime.fly.active || runtime.persistingCamera) {
       runtime.pendingSync = true;
@@ -1286,6 +1305,8 @@ export function Viewport({
             applyCalibratedProjection(captureCamera, captureInput.camera);
           }
           const gridVisible = runtime.grid.visible;
+          const moveMarkerVisible = runtime.atlasMove.marker.visible;
+          runtime.atlasMove.marker.visible = false;
           const transformHelper = runtime.transform.getHelper();
           const transformVisible = transformHelper.visible;
           const transformParent = transformHelper.parent;
@@ -1323,6 +1344,8 @@ export function Viewport({
             runtime.capturing = false;
             if (runtimeRef.current === runtime) {
               runtime.grid.visible = gridVisible;
+              runtime.atlasMove.marker.visible =
+                moveMarkerVisible && runtime.atlasMove.active;
               transformHelper.visible = transformVisible;
               transformParent?.add(transformHelper);
               restoreHelpers();
@@ -1461,6 +1484,47 @@ export function Viewport({
       ? readViewportCamera(runtime, current)
       : current.settings.viewportCamera;
   };
+  const startAtlasMove = () => {
+    const runtime = runtimeRef.current;
+    if (!runtime || runtime.capturing || runtime.dragging || previewCamera)
+      return;
+    runtime.fly.stop();
+    runtime.cameraTransition.finish();
+    runtime.transform.detach();
+    const current = workspaceRef.current;
+    const frame =
+      (compared && current.nodes[compared.frameId]) ||
+      spatialContextFrames(current)[0];
+    runtime.atlasMove.start(
+      frame ? worldMatrix(frame, current.nodes).elements[13] : 0,
+    );
+    setMovingAtlasCamera(true);
+  };
+  cancelAtlasMove.current = () => {
+    const runtime = runtimeRef.current;
+    if (!runtime?.atlasMove.active) return;
+    runtime.atlasMove.stop();
+    runtime.cameraTransition.cancel();
+    runtime.lastCamera = "";
+    setMovingAtlasCamera(false);
+    setSyncTick((value) => value + 1);
+  };
+  confirmAtlasMove.current = () => {
+    const runtime = runtimeRef.current;
+    if (!runtime?.atlasMove.active) return;
+    runtime.cameraTransition.finish();
+    const camera = placementCamera();
+    runtime.atlasMove.stop();
+    setMovingAtlasCamera(false);
+    void commandRef
+      .current({
+        type: "workspace.update",
+        settings: { atlasDraft: { camera } },
+      })
+      .then(() => commandRef.current({ type: "camera.release", camera }))
+      .catch((error) => errorRef.current(message(error)))
+      .finally(() => setSyncTick((value) => value + 1));
+  };
   const drop = async (event: DragEvent) => {
     event.preventDefault();
     setDraggingFiles(false);
@@ -1575,6 +1639,25 @@ export function Viewport({
       {...paneHandlers}
       ref={(value) => {
         assignRef(paneRef, value);
+      }}
+      onKeyDownCapture={(event) => {
+        const runtime = runtimeRef.current;
+        if (
+          !runtime?.atlasMove.active ||
+          event.target !== runtime.renderer.domElement
+        )
+          return;
+        if (event.key === "Enter") {
+          event.preventDefault();
+          event.stopPropagation();
+          confirmAtlasMove.current();
+        } else if (event.key === "Escape") {
+          event.stopPropagation();
+          if (!document.pointerLockElement) {
+            event.preventDefault();
+            cancelAtlasMove.current();
+          }
+        }
       }}
       onDragOver={(event) => {
         if (playing) return;
@@ -1946,6 +2029,20 @@ export function Viewport({
           </ToolbarPopover>
         </div>
       )}
+      {!playing &&
+        (compared ||
+          workspace.settings.atlasDraft?.camera ||
+          round?.placement ||
+          placingAtlasCamera) && (
+          <AtlasViewfinder
+            frameSlug={compared ? slugs.get(compared.frameId) : undefined}
+            moving={movingAtlasCamera}
+            placing={placingAtlasCamera}
+            onMove={startAtlasMove}
+            onConfirm={() => confirmAtlasMove.current()}
+            onCancel={() => cancelAtlasMove.current()}
+          />
+        )}
       <div ref={hostRef} className="viewport-canvas">
         {!playing && generatingAtlas && (
           <canvas
@@ -1953,40 +2050,6 @@ export function Viewport({
             aria-hidden="true"
             ref={atlasTrailRef}
           />
-        )}
-        {!playing && (generatingAtlas || placingAtlasCamera) && (
-          <div
-            className="atlas-camera-status"
-            role="status"
-            ref={atlasStatusRef}
-          >
-            {placingAtlasCamera && (
-              <span className="atlas-camera-status-badge atlas-camera-status-placing">
-                <VideoCamera aria-hidden="true" />
-                <span>
-                  {recentCameraPlan && !generatingAtlas
-                    ? "Planning camera"
-                    : "Camera placement"}
-                </span>
-              </span>
-            )}
-            {composingAtlas ? (
-              <span
-                className="atlas-camera-status-badge atlas-camera-status-caption"
-                data-running={compositionStatus === "running"}
-              >
-                <TextAa aria-hidden="true" />
-                <span>Composing Atlas prompt</span>
-              </span>
-            ) : (
-              generatingAtlas && (
-                <span className="atlas-camera-status-badge">
-                  <Aperture aria-hidden="true" />
-                  <span>Generating Atlas views</span>
-                </span>
-              )
-            )}
-          </div>
         )}
         {!playing && (
           <AgentCursors layer={cursorLayer} anchors={cursorAnchors} />
@@ -2031,27 +2094,31 @@ export function Viewport({
               : "Preparing physics…"}
           </div>
         )}
-        {!playing && compared && showInput && referenceScale && (
-          <div
-            className="viewport-reference-image"
-            style={{
-              opacity: inputOpacity / 100,
-              left: frame.left,
-              top: frame.top,
-              width: frame.width,
-              height: frame.height,
-            }}
-          >
-            <img
-              src={assetUrl(compared.asset)}
-              alt={`Reference: ${compared.asset.name}`}
+        {!playing &&
+          !movingAtlasCamera &&
+          compared &&
+          showInput &&
+          referenceScale && (
+            <div
+              className="viewport-reference-image"
               style={{
-                width: compared.projection.width * referenceScale,
-                height: compared.projection.height * referenceScale,
+                opacity: inputOpacity / 100,
+                left: frame.left,
+                top: frame.top,
+                width: frame.width,
+                height: frame.height,
               }}
-            />
-          </div>
-        )}
+            >
+              <img
+                src={assetUrl(compared.asset)}
+                alt={`Reference: ${compared.asset.name}`}
+                style={{
+                  width: compared.projection.width * referenceScale,
+                  height: compared.projection.height * referenceScale,
+                }}
+              />
+            </div>
+          )}
         {!playing && passepartout && (
           <div
             className="viewport-passepartout"

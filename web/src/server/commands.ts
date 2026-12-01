@@ -437,7 +437,9 @@ export class CommandService {
               caption: atlasPairCaption(workspace, request.prompt),
               frameSlug: request.frameSlug,
               requestText: request.requestText,
-              updateCaption: request.prompt !== undefined,
+              updateCaption:
+                request.prompt !== undefined ||
+                workspace.settings.atlasDraft?.prompt !== undefined,
             },
           );
           return {

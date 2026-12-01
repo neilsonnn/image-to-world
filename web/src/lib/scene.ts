@@ -32,6 +32,7 @@ import {
   LineBasicMaterial,
   LineSegments,
   Matrix4,
+  Matrix3,
   Mesh,
   MeshBasicMaterial,
   Object3D,
@@ -1099,6 +1100,32 @@ export class SceneGraph {
         return entry.getSelectionTarget?.() ?? entry.node.id;
     }
     return undefined;
+  }
+
+  walkableSurface(raycaster: Raycaster) {
+    const meshes: Mesh[] = [];
+    for (const entry of this.entries.values())
+      entry.spatial?.object.traverseVisible((object) => {
+        if (
+          object instanceof Mesh &&
+          !(object instanceof SplatMesh) &&
+          effectivelyVisible(object) &&
+          !object.userData.pickProxy
+        )
+          meshes.push(object);
+      });
+    const matrix = new Matrix3();
+    const normal = new Vector3();
+    return raycaster
+      .intersectObjects(meshes, false)
+      .find(
+        (hit) =>
+          hit.face &&
+          normal
+            .copy(hit.face.normal)
+            .applyNormalMatrix(matrix.getNormalMatrix(hit.object.matrixWorld))
+            .y > 0.6,
+      )?.point;
   }
 
   inspect(nodeIds?: string[]) {

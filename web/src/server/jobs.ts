@@ -32,6 +32,7 @@ import type { z } from "zod";
 import { applyCommand } from "../../../core/commands";
 import {
   atlasContext,
+  atlasContextNodes,
   createCapture,
   spatialContextFrames,
 } from "../../../core/captures";
@@ -554,9 +555,13 @@ export class JobRunner {
           previous?.kind === "camera" ? previous : undefined;
         const nodeId = placementCamera?.id ?? `node_${randomUUID()}`;
         const target = atlasCamera(parsed.cameras[0], sessionFormat(snapshot));
-        const from =
-          (placementCamera && sceneCamera(state, nodeId)) ||
-          currentCamera(state);
+        const contextIds = new Set(
+          atlasContextNodes(snapshot, undefined, null).map(({ id }) => id),
+        );
+        const origin =
+          spatialContextFrames(snapshot).find(({ id }) => contextIds.has(id))
+            ?.id ?? parsed.nodeIds[0];
+        const from = sceneCamera(snapshot, origin) ?? currentCamera(snapshot);
         const cameraData = cameraNodeData(target);
         if (placementCamera?.parentId)
           cameraData.transform = matrixTransform(
@@ -597,6 +602,7 @@ export class JobRunner {
             captionEpoch: snapshot.settings.captionEpoch ?? 0,
           },
         };
+        state.settings.atlasDraft = null;
       }
       if (!parentJob) claimResultTargets(state, job);
     });

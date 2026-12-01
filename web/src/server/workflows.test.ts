@@ -1747,7 +1747,28 @@ test("Atlas composes once alongside camera placement, reuses the shot prompt, an
     firstPrompt,
   ]);
 
-  const second = (await submit(3)).jobIds!;
+  const stagedCamera = {
+    ...camera,
+    extrinsics: {
+      ...camera.extrinsics,
+      position: [3, 1.5, 0] as [number, number, number],
+    },
+  };
+  await commands.execute({
+    type: "workspace.update",
+    settings: { atlasDraft: { camera: stagedCamera } },
+  });
+  const second = (
+    await commands.execute({
+      type: "generation.submit",
+      request: {
+        kind: "view.pair",
+        frameSlug: "garden-courtyard",
+        requestText: "Move left",
+      },
+    })
+  ).jobIds!;
+  expect(store.current.settings.atlasDraft).toBeNull();
   await keep(second);
   expect(compositions).toHaveLength(1);
   expect(requests.slice(2).map((body) => body.prompt)).toEqual([
@@ -1756,7 +1777,7 @@ test("Atlas composes once alongside camera placement, reuses the shot prompt, an
   ]);
   expect(store.current.atlasRound?.placement?.nodeId).toBe(placement.nodeId);
   expect(store.current.atlasRound?.placement?.from.extrinsics.position).toEqual(
-    [2, 1.5, 0],
+    camera.extrinsics.position,
   );
 
   const direction = "Show the greenhouse at dusk";

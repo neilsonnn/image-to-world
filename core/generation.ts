@@ -51,7 +51,7 @@ type GenerationWorkspace = Pick<
       | "seed"
       | "enhancePrompt"
     > &
-      Partial<Pick<Workspace["settings"], "enhancedCaption">>;
+      Partial<Pick<Workspace["settings"], "enhancedCaption" | "atlasDraft">>;
   };
 
 /** Capture IDs for Atlas context; `preferSelection` uses selected captures when any qualify. */
@@ -78,14 +78,17 @@ function contextCaptureIds(
 }
 
 export function atlasPairCaption(
-  workspace: Pick<GenerationWorkspace, "atlasRound" | "settings">,
+  workspace: Partial<Pick<Workspace, "atlasRound">> & {
+    settings: Pick<Workspace["settings"], "prompt" | "atlasDraft">;
+  },
   prompt?: string,
 ) {
   if (prompt !== undefined) return prompt;
   const { atlasRound, settings } = workspace;
   return (
-    settings.prompt ||
-    (atlasRound?.decision?.kind === "keep" ? atlasRound.caption : "")
+    settings.atlasDraft?.prompt ??
+    (settings.prompt ||
+      (atlasRound?.decision?.kind === "keep" ? atlasRound.caption : ""))
   );
 }
 
@@ -170,6 +173,9 @@ export function generationInput(
       };
     }
     case "view.pair": {
+      const camera = r.camera ?? s.atlasDraft?.camera;
+      if (!camera)
+        throw new Error("Confirm a camera placement or supply a camera");
       const caption = atlasPairCaption(workspace, r.prompt);
       const cached = s.enhancedCaption;
       return {
@@ -177,12 +183,12 @@ export function generationInput(
         nodeIds: atlasContext(workspace, r.nodeIds, null).map(
           ({ node }) => node.id,
         ),
-        cameras: [r.camera],
+        cameras: [camera],
         prompt:
           r.prompt === undefined && cached?.prompt === caption
             ? cached.text
             : caption,
-        enhancePrompt: r.prompt !== undefined,
+        enhancePrompt: false,
         returnDepth: true,
         seed: r.seed ?? s.seed,
       };

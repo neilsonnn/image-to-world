@@ -318,6 +318,13 @@ export const settingsSchema = z.object({
     .nullable()
     .optional(),
   captionEpoch: z.number().int().nonnegative().optional(),
+  atlasDraft: z
+    .object({
+      camera: cameraSchema.optional(),
+      prompt: z.string().trim().optional(),
+    })
+    .nullable()
+    .optional(),
   layout: layoutSchema.default({}),
   display: displaySchema.default({}),
   collections: collectionSettingsSchema.default({}),
@@ -905,10 +912,10 @@ export const generationSchema = z.discriminatedUnion("kind", [
   }),
   z.object({
     kind: z.literal("view.pair"),
-    camera: cameraSchema,
+    camera: cameraSchema.optional(),
     frameSlug: frameSlugSchema,
     requestText: z.string().trim().min(1).optional(),
-    prompt: z.string().trim().min(1).optional(),
+    prompt: z.string().trim().optional(),
     nodeIds: z.array(z.string()).min(1).optional(),
     seed: number.int().min(0).max(2147483646).optional(),
   }),

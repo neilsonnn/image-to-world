@@ -212,7 +212,8 @@ function mutate(workspace: Workspace, input: Command) {
     case "workspace.update":
       if (command.name !== undefined) workspace.name = command.name;
       if (command.settings) {
-        const { collections, display, ...settings } = command.settings;
+        const { atlasDraft, collections, display, ...settings } =
+          command.settings;
         if (
           settings.prompt !== undefined &&
           settings.prompt !== workspace.settings.prompt
@@ -222,6 +223,11 @@ function mutate(workspace: Workspace, input: Command) {
             (workspace.settings.captionEpoch ?? 0) + 1;
         }
         Object.assign(workspace.settings, settings);
+        if (atlasDraft !== undefined)
+          workspace.settings.atlasDraft =
+            atlasDraft === null
+              ? null
+              : { ...workspace.settings.atlasDraft, ...atlasDraft };
         if (display) Object.assign(workspace.settings.display, display);
         if (collections)
           Object.assign(workspace.settings.collections, collections);

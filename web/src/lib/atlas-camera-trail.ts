@@ -123,13 +123,5 @@ export class AtlasCameraTrail {
       ctx.arc(...origin, 3, 0, Math.PI * 2);
       ctx.fill();
     }
-    if (
-      origin &&
-      origin[0] >= 0 &&
-      origin[0] <= width &&
-      origin[1] >= 0 &&
-      origin[1] <= height
-    )
-      return origin;
   }
 }

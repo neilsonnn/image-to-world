@@ -40,7 +40,12 @@ export function worldLabs() {
     );
   return createClient({
     apiKey,
-    baseUrl: environmentValue("WLT_API_BASE_URL") || undefined,
+    // Task paths in the SDK already include the Developer API prefix.
+    baseUrl:
+      environmentValue("WLT_API_BASE_URL")
+        ?.trim()
+        .replace(/\/+$/, "")
+        .replace(/\/api\/v2$/, "") || undefined,
   });
 }
 

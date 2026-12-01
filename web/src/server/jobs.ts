@@ -80,7 +80,6 @@ import {
 } from "./providers";
 import type { WorkspaceStore } from "./store";
 import { encodeVideo, ffmpegPath } from "./video";
-import { environmentValue } from "./environment";
 import { sessionFormat } from "../../../core/formats";
 
 export class JobRunner {
@@ -407,7 +406,6 @@ export class JobRunner {
       : [id];
     const compositionJobId =
       comparison &&
-      environmentValue("WLT_ATLAS_COMPOSE_PROMPT") === "1" &&
       (comparison.updateCaption ||
         snapshot.settings.enhancedCaption?.prompt !== comparison.caption)
         ? `${id}-compose`

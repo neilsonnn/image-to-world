@@ -756,7 +756,6 @@ async function generatedSceneFixture(
   hooks: {
     beforeFal?: () => Promise<void>;
     beforeAtlas?: () => Promise<void>;
-    atlasCaption?: (seed: number) => string;
     beforeCompose?: () => Promise<void>;
     beforePose?: () => Promise<void>;
   } = {},
@@ -841,9 +840,7 @@ async function generatedSceneFixture(
             id: `atlas-${requests.length}`,
             done: true,
             response: {
-              promptUsed:
-                hooks.atlasCaption?.(body.modelParameters.seed) ??
-                "Enhanced scene description",
+              promptUsed: "Enhanced scene description",
               frames: body.targetCameras.map((camera: any) => ({
                 camera,
                 imageAsset: { url: "https://fixture.example/frame.png" },
@@ -1474,7 +1471,6 @@ test("Atlas queues two variants of one frozen shot and keeps only the editor's c
   const { store, runner, commands, camera, requests } =
     await generatedSceneFixture(true, {
       beforeAtlas: () => gate.promise,
-      atlasCaption: (seed) => `Enhanced description for ${seed}`,
     });
   cleanups.push(async () => gate.resolve());
   const { atlasReview } = await import("../../../core/atlas-review");
@@ -1482,6 +1478,7 @@ test("Atlas queues two variants of one frozen shot and keeps only the editor's c
   const before = Object.keys(store.current.nodes);
   camera.extrinsics.position = [2, 1.5, 0];
   const caption = "Look into the flooded pump room";
+  const enhancedCaption = `{"scene":${JSON.stringify(caption)}}`;
   const requestText = "Let’s see the pump room.";
   const frameSlug = "flooded-pump-room";
   const request = {
@@ -1524,8 +1521,11 @@ test("Atlas queues two variants of one frozen shot and keeps only the editor's c
   expect(requests.map((r) => r.modelParameters.seed).sort()).toEqual([
     270, 271,
   ]);
-  expect(requests.map((r) => r.prompt)).toEqual([caption, caption]);
-  expect(requests.map((r) => r.enhancePrompt)).toEqual([true, true]);
+  expect(requests.map((r) => r.prompt)).toEqual([
+    enhancedCaption,
+    enhancedCaption,
+  ]);
+  expect(requests.map((r) => r.enhancePrompt)).toEqual([false, false]);
   expect(store.current.settings.enhancedCaption).toBeUndefined();
   expect(requests[0].targetCameras).toEqual(requests[1].targetCameras);
   expect(requests[0].targetCameras[0].extrinsics.position).toEqual([2, 1.5, 0]);
@@ -1555,7 +1555,7 @@ test("Atlas queues two variants of one frozen shot and keeps only the editor's c
   const kept = await commands.execute(choice, { interactive: true });
   expect(store.current.settings.enhancedCaption).toEqual({
     prompt: caption,
-    text: "Enhanced description for 271",
+    text: enhancedCaption,
   });
 
   const winner = kept.nodeIds![0];
@@ -1592,8 +1592,8 @@ test("Atlas queues two variants of one frozen shot and keeps only the editor's c
   });
   const nextJobs = await Promise.all(next.jobIds!.map((id) => done(store, id)));
   expect(requests.slice(2).map((r) => r.prompt)).toEqual([
-    "Enhanced description for 271",
-    "Enhanced description for 271",
+    enhancedCaption,
+    enhancedCaption,
   ]);
   expect(requests.slice(2).map((r) => r.enhancePrompt)).toEqual([false, false]);
   expect(
@@ -1640,7 +1640,30 @@ test("Atlas queues two variants of one frozen shot and keeps only the editor's c
   expect(secondFrame.frameSlug).not.toBe(frameSlug);
 });
 
-test("camera-only Atlas requests use the current description before enhancement and discard on missing depth", async () => {
+test("solving an Atlas camera reports placement progress without writing the scene", async () => {
+  const { store, commands } = await generatedSceneFixture();
+  const revision = store.revision;
+  const solution = await commands.execute(
+    {
+      type: "camera.solve",
+      aim: { position: [2, 1.5, 0], target: [2, 1.5, -2], frameId: null },
+    },
+    { actorId: "Camera planner", requestId: "planning-shot" },
+  );
+  expect(solution.camera?.extrinsics.position).toEqual([2, 1.5, 0]);
+  expect(store.revision).toBe(revision);
+  expect(
+    store
+      .activitySnapshot()
+      .events.filter((event) => event.requestId === "planning-shot")
+      .map(({ operation, phase }) => [operation, phase]),
+  ).toEqual([
+    ["camera.solve", "started"],
+    ["camera.solve", "succeeded"],
+  ]);
+});
+
+test("the first Atlas pair composes the current description and can discard results missing depth", async () => {
   const { store, commands, camera, requests } =
     await generatedSceneFixture(false);
   await commands.execute({
@@ -1656,8 +1679,8 @@ test("camera-only Atlas requests use the current description before enhancement 
   for (const id of jobIds!)
     expect((await done(store, id)).error).toContain("without posed depth");
   expect(requests.map((r) => r.prompt)).toEqual([
-    "Service tunnel",
-    "Service tunnel",
+    '{"scene":"Service tunnel"}',
+    '{"scene":"Service tunnel"}',
   ]);
   expect(requests.map((r) => r.enhancePrompt)).toEqual([false, false]);
   const { atlasReview } = await import("../../../core/atlas-review");
@@ -1678,10 +1701,6 @@ test("Atlas composes once alongside camera placement, reuses the shot prompt, an
   const { store, commands, camera, requests, compositions } =
     await generatedSceneFixture(true, { beforeCompose: () => gate.promise });
   cleanups.push(async () => gate.resolve());
-  await commands.execute({
-    type: "environment.configure",
-    values: { WLT_ATLAS_COMPOSE_PROMPT: "1" },
-  });
   const submit = (x: number, prompt?: string) =>
     commands.execute({
       type: "generation.submit",

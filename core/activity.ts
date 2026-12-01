@@ -113,6 +113,7 @@ const commandNames: Partial<Record<Command["type"], string>> = {
   "selection.set": "Change selection",
   "selection.visibility": "Toggle visibility",
   "camera.place": "Place camera",
+  "camera.solve": "Plan camera placement",
   "camera.aim": "Aim camera",
   "camera.view": "View camera",
   "camera.release": "Leave camera view",

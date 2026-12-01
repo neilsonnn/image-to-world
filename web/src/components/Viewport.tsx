@@ -45,9 +45,13 @@ import {
 } from "../../../core/captures";
 import { collectionDragPayload, endCollectionDrag } from "../lib/drag";
 import { SceneRenderer } from "../lib/scene-renderer";
-import { AtlasCameraTrail } from "../lib/atlas-camera-trail";
+import {
+  AtlasCameraTrail,
+  atlasCameraTravelMs,
+} from "../lib/atlas-camera-trail";
 import type { WebGPURenderer } from "three/webgpu";
 import {
+  Aperture,
   Crosshair,
   FrameCorners,
   Gear,
@@ -55,6 +59,7 @@ import {
   ListBullets,
   ImageSquare,
   SlidersHorizontal,
+  TextAa,
 } from "@phosphor-icons/react";
 import {
   Button,
@@ -314,6 +319,19 @@ export function Viewport({
   const following = useClientState((s) => !!s.followAgentEdits);
   const labelsRef = useRef<HTMLDivElement>(null);
   const atlasTrailRef = useRef<HTMLCanvasElement>(null);
+  const atlasStatusRef = useRef<HTMLDivElement>(null);
+  const latestCameraPlan = useClientState((state) =>
+    state.activity?.findLast((event) => event.operation === "camera.solve"),
+  );
+  const [recentCameraPlan, setRecentCameraPlan] = useState(false);
+  useEffect(() => {
+    const remaining = (latestCameraPlan?.at ?? 0) + 1500 - Date.now();
+    const recent = remaining > 0 && latestCameraPlan?.phase !== "failed";
+    setRecentCameraPlan(recent);
+    if (!recent) return;
+    const timer = setTimeout(() => setRecentCameraPlan(false), remaining);
+    return () => clearTimeout(timer);
+  }, [latestCameraPlan]);
   const round = workspace.atlasRound;
   const generatingAtlas =
     !!round?.placement &&
@@ -323,9 +341,24 @@ export function Viewport({
     );
   const compositionId =
     round && workspace.jobs[round.jobIds[0]]?.compositionJobId;
+  const compositionStatus = compositionId
+    ? workspace.jobs[compositionId]?.status
+    : undefined;
   const composingAtlas =
-    compositionId &&
-    ["queued", "running"].includes(workspace.jobs[compositionId]?.status);
+    compositionStatus === "queued" || compositionStatus === "running";
+  const generatingRoundId = generatingAtlas ? round?.id : undefined;
+  const [arrivedRoundId, setArrivedRoundId] = useState<string>();
+  useEffect(() => {
+    if (!generatingRoundId) return;
+    const timer = setTimeout(
+      () => setArrivedRoundId(generatingRoundId),
+      atlasCameraTravelMs,
+    );
+    return () => clearTimeout(timer);
+  }, [generatingRoundId]);
+  const placingAtlasCamera =
+    recentCameraPlan ||
+    (!!generatingRoundId && generatingRoundId !== arrivedRoundId);
   const slugs = useMemo(() => frameSlugs(workspace.nodes), [workspace.nodes]);
   const hostRef = useRef<HTMLDivElement>(null);
   const runtimeRef = useRef<Runtime | undefined>(undefined);
@@ -936,15 +969,26 @@ export function Viewport({
       }
       graph.update();
       const placement = workspaceRef.current.atlasRound?.placement;
-      if (atlasTrailRef.current && placement && !runtime.play) {
+      const trailCanvas = atlasTrailRef.current;
+      const atlasStatus = atlasStatusRef.current;
+      if (trailCanvas && placement && !runtime.play) {
         camera.updateMatrixWorld();
-        atlasTrail.draw(
-          atlasTrailRef.current,
+        const anchor = atlasTrail.draw(
+          trailCanvas,
           placement,
           camera,
           now,
           motion.matches,
         );
+        if (atlasStatus && anchor) {
+          atlasStatus.style.setProperty("--atlas-status-x", `${anchor[0]}px`);
+          atlasStatus.style.setProperty(
+            "--atlas-status-y",
+            `${anchor[1] + 12}px`,
+          );
+        } else atlasStatus?.removeAttribute("style");
+      } else {
+        atlasStatus?.removeAttribute("style");
       }
       if (labelsRef.current)
         positionFrameLabels(labelsRef.current, graph, camera);
@@ -1904,19 +1948,45 @@ export function Viewport({
       )}
       <div ref={hostRef} className="viewport-canvas">
         {!playing && generatingAtlas && (
-          <>
-            <canvas
-              className="atlas-camera-trail"
-              aria-hidden="true"
-              ref={atlasTrailRef}
-            />
-            <div className="atlas-camera-status" role="status">
-              <span aria-hidden="true" />
-              {composingAtlas
-                ? "Composing Atlas prompt"
-                : "Generating Atlas views"}
-            </div>
-          </>
+          <canvas
+            className="atlas-camera-trail"
+            aria-hidden="true"
+            ref={atlasTrailRef}
+          />
+        )}
+        {!playing && (generatingAtlas || placingAtlasCamera) && (
+          <div
+            className="atlas-camera-status"
+            role="status"
+            ref={atlasStatusRef}
+          >
+            {placingAtlasCamera && (
+              <span className="atlas-camera-status-badge atlas-camera-status-placing">
+                <VideoCamera aria-hidden="true" />
+                <span>
+                  {recentCameraPlan && !generatingAtlas
+                    ? "Planning camera"
+                    : "Camera placement"}
+                </span>
+              </span>
+            )}
+            {composingAtlas ? (
+              <span
+                className="atlas-camera-status-badge atlas-camera-status-caption"
+                data-running={compositionStatus === "running"}
+              >
+                <TextAa aria-hidden="true" />
+                <span>Composing Atlas prompt</span>
+              </span>
+            ) : (
+              generatingAtlas && (
+                <span className="atlas-camera-status-badge">
+                  <Aperture aria-hidden="true" />
+                  <span>Generating Atlas views</span>
+                </span>
+              )
+            )}
+          </div>
         )}
         {!playing && (
           <AgentCursors layer={cursorLayer} anchors={cursorAnchors} />

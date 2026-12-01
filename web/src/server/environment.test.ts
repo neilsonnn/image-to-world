@@ -165,10 +165,12 @@ test("failed credential writes report an error and preserve the existing config"
 test("the provider client uses a replaced key on its next request without restart", async () => {
   const service = await setup();
   const authorization: (string | null)[] = [];
+  const paths: string[] = [];
   const network = spyOn(globalThis, "fetch").mockImplementation(
     Object.assign(
       async (input: RequestInfo | URL, init?: RequestInit) => {
         const request = new Request(input, init);
+        paths.push(new URL(request.url).pathname);
         authorization.push(request.headers.get("WLT-Api-Key"));
         return Response.json({ readUrl: "https://example.com/test.png" });
       },
@@ -176,11 +178,20 @@ test("the provider client uses a replaced key on its next request without restar
     ),
   );
   try {
-    await service.handle(request({ WLT_API_KEY: "first-test-key" }));
+    await service.handle(
+      request({
+        WLT_API_KEY: "first-test-key",
+        WLT_API_BASE_URL: "https://atlas-api.example/api/v2/",
+      }),
+    );
     await worldLabs().assets.createReadUrl("test-asset");
     await service.handle(request({ WLT_API_KEY: "second-test-key" }));
     await worldLabs().assets.createReadUrl("test-asset");
     expect(authorization).toEqual(["first-test-key", "second-test-key"]);
+    expect(paths).toEqual([
+      "/api/v2/assets/test-asset:createReadUrl",
+      "/api/v2/assets/test-asset:createReadUrl",
+    ]);
   } finally {
     network.mockRestore();
   }

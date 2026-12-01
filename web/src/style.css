@@ -388,26 +388,63 @@ button {
   height: 100%;
 }
 .atlas-camera-status {
-  top: var(--floating-toolbar-edge);
-  left: 50%;
+  top: clamp(
+    var(--floating-toolbar-edge),
+    var(--atlas-status-y, var(--floating-toolbar-edge)),
+    calc(100% - 34px)
+  );
+  left: clamp(
+    min(45%, 156px),
+    var(--atlas-status-x, 50%),
+    max(55%, calc(100% - 156px))
+  );
   transform: translateX(-50%);
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
+  max-width: calc(100% - 2 * var(--floating-toolbar-edge));
+  white-space: nowrap;
+}
+.atlas-camera-status-badge {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
   background: var(--surface-2);
   color: var(--text);
   border: 1px solid var(--line);
   border-radius: var(--control-radius);
   padding: 4px 8px;
   font-size: 11px;
-  white-space: nowrap;
 }
-.atlas-camera-status span {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #82e8de;
-  box-shadow: 0 0 8px #47e4d9;
+.atlas-camera-status-badge svg {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+}
+.atlas-camera-status-badge span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.atlas-camera-status-placing svg {
+  color: #82e8de;
+  animation: atlas-status-pulse 1.25s ease-in-out infinite;
+}
+.atlas-camera-status-caption svg {
+  color: #f6c883;
+}
+.atlas-camera-status-caption[data-running="true"] svg {
+  animation: atlas-status-pulse 1.25s 0.15s ease-in-out infinite;
+}
+@keyframes atlas-status-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .atlas-camera-status-badge svg {
+    animation: none !important;
+  }
 }
 .is-playing .viewport-webgl {
   touch-action: none;

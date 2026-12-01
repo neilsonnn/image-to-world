@@ -15,8 +15,6 @@ import { generationSchema } from "../core/schema";
 import { sceneCamera } from "../core/captures";
 import { resolveImageModel, type ImageModelFor } from "../core/models";
 import { writeFile } from "node:fs/promises";
-import { aimCamera } from "../core/cameras";
-import { currentCamera } from "../core/generation";
 import { inspectionSchema } from "../core/inspection";
 import { doctor, openProject } from "./launch";
 import { collectionMatches } from "../core/collections";
@@ -36,6 +34,7 @@ import { imageHistory } from "../core/history";
 import {
   cameraSchema,
   cameraAimSchema,
+  type CommandResult,
   vec3,
   jobInputSchema,
   commandSchema,
@@ -299,11 +298,7 @@ export async function run(argv: string[]) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(commandSchema.parse(input)),
       })
-    ).json() as Promise<{
-      jobId?: string;
-      jobIds?: string[];
-      revision: number;
-    }>;
+    ).json() as Promise<CommandResult>;
   const wait = async (id: string, defaultTimeout = 300) => {
     const deadline = Date.now() + finite(values.timeout, defaultTimeout) * 1000;
     for (;;) {
@@ -796,12 +791,8 @@ export async function run(argv: string[]) {
         ...(values.fov ? { fov: finite(values.fov, 60) } : {}),
       });
       if (sub === "solve") {
-        const workspace = await state();
-        const camera = aimCamera(
-          workspace,
-          aim,
-          currentCamera(workspace).intrinsics,
-        );
+        const { camera } = await command({ type: "camera.solve", aim });
+        if (!camera) throw new Error("The editor returned no camera pose");
         if (values.out)
           await writeFile(
             path.resolve(values.out),

@@ -1017,6 +1017,7 @@ export const commandSchema = z.discriminatedUnion("type", [
     name: z.string().trim().min(1).optional(),
     camera: cameraSchema.optional(),
   }),
+  z.object({ type: z.literal("camera.solve"), aim: cameraAimSchema }),
   z.object({ type: z.literal("camera.view"), nodeId: z.string() }),
   z.object({
     type: z.literal("camera.release"),
@@ -1069,6 +1070,7 @@ export const commandSchema = z.discriminatedUnion("type", [
 export type Command = z.input<typeof commandSchema>;
 export type CommandResult = {
   revision: number;
+  camera?: Camera;
   nodeIds?: string[];
   editId?: string;
   jobId?: string;

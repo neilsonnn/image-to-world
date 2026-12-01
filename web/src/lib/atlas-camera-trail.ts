@@ -8,6 +8,7 @@ import { cameraMatrix } from "../../../core/cameras";
 import type { AtlasRound } from "../../../core/schema";
 
 type Placement = NonNullable<AtlasRound["placement"]>;
+export const atlasCameraTravelMs = 950;
 
 /** Editor overlay in world coordinates, independent of the rendered scene. */
 export class AtlasCameraTrail {
@@ -70,7 +71,9 @@ export class AtlasCameraTrail {
         ((1 - this.projected.y) * height) / 2,
       ] as const;
     };
-    const progress = reducedMotion ? 1 : Math.min((now - this.start) / 950, 1);
+    const progress = reducedMotion
+      ? 1
+      : Math.min((now - this.start) / atlasCameraTravelMs, 1);
     const eased = 1 - (1 - progress) ** 3;
     this.route.getPoint(eased, this.position);
     this.rotation.copy(this.from).slerp(this.to, eased);
@@ -120,5 +123,13 @@ export class AtlasCameraTrail {
       ctx.arc(...origin, 3, 0, Math.PI * 2);
       ctx.fill();
     }
+    if (
+      origin &&
+      origin[0] >= 0 &&
+      origin[0] <= width &&
+      origin[1] >= 0 &&
+      origin[1] <= height
+    )
+      return origin;
   }
 }

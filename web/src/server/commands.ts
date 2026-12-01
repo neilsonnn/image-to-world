@@ -13,7 +13,12 @@ import {
 import { operationName, activityTargets } from "../../../core/activity";
 import { moveAssetsToTrash, revealAsset } from "./asset-files";
 import { applyCommand, isNavigation } from "../../../core/commands";
-import { atlasPairCaption, generationInput } from "../../../core/generation";
+import {
+  atlasPairCaption,
+  currentCamera,
+  generationInput,
+} from "../../../core/generation";
+import { aimCamera } from "../../../core/cameras";
 import { frameAssets, frameAt } from "../../../core/frames";
 import {
   commandSchema,
@@ -73,6 +78,42 @@ export class CommandService {
     const command = commandSchema.parse(input);
     const context = commandContextSchema.parse(metadata);
     context.requestId ??= crypto.randomUUID();
+    if (command.type === "camera.solve") {
+      const state = this.store.current;
+      checkPreconditions(state, context);
+      const activity = {
+        actorId: context.actorId,
+        requestId: context.requestId,
+        operation: command.type,
+        name: operationName(command),
+        detail: "trace",
+      } as const;
+      this.store.recordActivity({
+        ...activity,
+        phase: "started",
+        severity: "info",
+      });
+      try {
+        const camera = aimCamera(
+          state,
+          command.aim,
+          currentCamera(state).intrinsics,
+        );
+        this.store.recordActivity({
+          ...activity,
+          phase: "succeeded",
+          severity: "info",
+        });
+        return { revision: state.revision, camera };
+      } catch (error) {
+        this.store.recordActivity({
+          ...activity,
+          phase: "failed",
+          severity: "error",
+        });
+        throw error;
+      }
+    }
     const body = createHash("sha256")
       .update(
         canonical({

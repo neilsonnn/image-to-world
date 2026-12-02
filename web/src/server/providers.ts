@@ -30,7 +30,7 @@ import {
   type Workspace,
 } from "../../../core/schema";
 import type { WorkspaceStore } from "./store";
-import { environmentValue } from "./environment";
+import { environmentValue, worldLabsBaseUrl } from "./environment";
 
 export function worldLabs() {
   const apiKey = environmentValue("WLT_API_KEY")?.trim();
@@ -41,11 +41,7 @@ export function worldLabs() {
   return createClient({
     apiKey,
     // Task paths in the SDK already include the Developer API prefix.
-    baseUrl:
-      environmentValue("WLT_API_BASE_URL")
-        ?.trim()
-        .replace(/\/+$/, "")
-        .replace(/\/api\/v2$/, "") || undefined,
+    baseUrl: worldLabsBaseUrl(),
   });
 }
 
@@ -64,13 +60,16 @@ export async function buildAtlasComposition(
   client: ReturnType<typeof worldLabs>,
   signal: AbortSignal,
 ) {
-  if (job.input.kind !== "atlasCompose")
+  const input = job.input;
+  if (input.kind !== "atlasCompose" && input.kind !== "atlasCaption")
     throw new Error("Expected a caption job");
+  const assetIds =
+    input.kind === "atlasCaption" ? [input.assetId] : input.assetIds;
   const references: TaskAsset[] = [];
   const referenceCaptions: string[] = [];
   const newHashes: string[] = [];
   const seen = new Set<string>();
-  for (const id of job.input.assetIds) {
+  for (const id of assetIds) {
     const hash = job.pinnedAssets?.[id]?.hash;
     if (!hash) throw new Error("Atlas caption reference was not pinned");
     if (seen.has(hash)) continue;
@@ -95,7 +94,7 @@ export async function buildAtlasComposition(
     newHashes.push(hash);
   }
   const body: AtlasComposePromptRequest = {
-    prompt: job.input.prompt || null,
+    prompt: input.kind === "atlasCompose" ? input.prompt || null : null,
     references,
     referenceCaptions,
   };

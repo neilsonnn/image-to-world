@@ -1,9 +1,14 @@
-import { Aperture, TextAa, VideoCamera, X } from "@phosphor-icons/react";
+import { Aperture, Flag, TextAa, VideoCamera, X } from "@phosphor-icons/react";
 import { Button, TextField } from "@radix-ui/themes";
 import { useState } from "react";
+import { atlasContextNodes, isGeneratedGuide } from "../../../core/captures";
 import { atlasPairCaption } from "../../../core/generation";
 import { availableSlug, frameSlugs } from "../../../core/frame-work";
-import { useImageToWorldClient, useWorkspaceData } from "../lib/client";
+import {
+  useClientState,
+  useImageToWorldClient,
+  useWorkspaceData,
+} from "../lib/client";
 import { Hint, ToolbarIconButton, ToolbarPopover } from "./ui";
 
 export function AtlasViewfinder({
@@ -21,11 +26,20 @@ export function AtlasViewfinder({
   onConfirm: () => void;
   onCancel: () => void;
 }) {
-  const { command, getWorkspace, setError } = useImageToWorldClient();
+  const { command, getWorkspace, safeCommand, setError } =
+    useImageToWorldClient();
   const workspace = useWorkspaceData(
-    ["atlasRound", "jobs"],
-    ["atlasDraft", "enhancedCaption", "prompt"],
+    ["atlasRound", "nodes", "assets", "jobs"],
+    ["atlas", "atlasDraft", "enhancedCaption", "prompt"],
   );
+  const canCheckpoint = Object.values(workspace.nodes).some(
+    (node) => node.kind === "capture" && isGeneratedGuide(workspace, node),
+  );
+  const requireCaptions = useClientState(
+    (state) => state.status?.atlasCaptionsRequired ?? false,
+  );
+  const hasContext =
+    atlasContextNodes(workspace, undefined, null, requireCaptions).length > 0;
   const round = workspace.atlasRound;
   const openRound = round && !round.decision ? round : null;
   const draft = workspace.settings.atlasDraft;
@@ -167,7 +181,13 @@ export function AtlasViewfinder({
       </ToolbarPopover>
       <ToolbarIconButton
         label="Generate"
-        disabled={!draft?.camera || moving || Boolean(openRound) || submitting}
+        disabled={
+          !draft?.camera ||
+          !hasContext ||
+          moving ||
+          Boolean(openRound) ||
+          submitting
+        }
         onClick={() => void generate()}
       >
         <Aperture
@@ -182,6 +202,18 @@ export function AtlasViewfinder({
           aria-hidden="true"
         />
       </ToolbarIconButton>
+      <Hint label="Keep all current Frames as inputs">
+        <Button
+          size="1"
+          variant="surface"
+          color="gray"
+          disabled={!canCheckpoint}
+          onClick={() => void safeCommand({ type: "context.checkpoint" })}
+        >
+          <Flag />
+          Checkpoint
+        </Button>
+      </Hint>
     </div>
   );
 }

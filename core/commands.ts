@@ -4,11 +4,18 @@ import { activateImage } from "./images";
 import { currentCamera } from "./generation";
 import {
   worldMatrix,
+  reparentNode,
   transformCamera,
   cameraNodeData,
   aimCamera,
 } from "./cameras";
-import { sceneCamera, pathFromCameras, cameraNode } from "./captures";
+import {
+  sceneCamera,
+  pathFromCameras,
+  cameraNode,
+  isGeneratedGuide,
+  captureNodes,
+} from "./captures";
 import { moveNodes, orderedChildren, selectedRoots } from "./scene";
 import { editChanges, editSelection, restoreEdit } from "./undo";
 import { transformCapabilities } from "./node-capabilities";
@@ -398,6 +405,48 @@ function mutate(workspace: Workspace, input: Command) {
       workspace[direction === "undo" ? "redo" : "undo"].push(edit);
       break;
     }
+    case "context.checkpoint":
+      for (const node of Object.values(workspace.nodes))
+        if (node.kind === "capture" && isGeneratedGuide(workspace, node))
+          node.contextFrozen = true;
+      break;
+    case "context.reset": {
+      const { nodes, settings } = workspace;
+      const removed = new Set<string>();
+      for (const node of Object.values(nodes)) {
+        if (node.kind !== "capture" || !isGeneratedGuide(workspace, node))
+          continue;
+        removed.add(node.id);
+        try {
+          const { camera, image, points } = captureNodes(workspace, node.id);
+          for (const component of [camera, image, points])
+            removed.add(component.id);
+        } catch {
+          // If the rig was rearranged, keep the ambiguous children.
+        }
+      }
+      // Retain independent authored nodes and imported/promoted Frames.
+      workspace.nodes = { ...nodes };
+      for (const node of Object.values(nodes)) {
+        if (
+          removed.has(node.id) ||
+          !node.parentId ||
+          !removed.has(node.parentId)
+        )
+          continue;
+        let parentId: string | null = node.parentId;
+        while (parentId && removed.has(parentId))
+          parentId = nodes[parentId].parentId;
+        workspace.nodes[node.id] = reparentNode(node, parentId, nodes);
+      }
+      mutate(workspace, { type: "nodes.remove", ids: [...removed] });
+      workspace.atlasRound = null;
+      settings.atlasDraft = null;
+      settings.enhancedCaption = null;
+      settings.captionEpoch = (settings.captionEpoch ?? 0) + 1;
+      settings.atlasResetEpoch++;
+      break;
+    }
     case "nodes.remove": {
       const removed = new Set(command.ids);
       let count = 0;
@@ -469,6 +518,7 @@ export function applyCommand(
       "selection.set",
       "selection.visibility",
       "nodes.remove",
+      "context.reset",
       "history.undo",
       "history.redo",
     ].includes(input.type)

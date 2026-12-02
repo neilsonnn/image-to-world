@@ -31,7 +31,7 @@ import {
 import { GizmoOptions } from "./GizmoOptions";
 import { FrameLabel, FrameEdit, positionFrameLabels } from "./FrameLabels";
 import { activeJobs, frameSlugs, frameTasks } from "../../../core/frame-work";
-import { cameraNode } from "../../../core/captures";
+import { cameraNode, frameCaptionProgress } from "../../../core/captures";
 import {
   useImageToWorldClient,
   useWorkspaceData,
@@ -264,6 +264,9 @@ export function Viewport({
     setHoveredNode,
   } = useImageToWorldClient();
   const hoveredNodeId = useClientState((state) => state.hoveredNodeId);
+  const requireCaptions = useClientState(
+    (state) => state.status?.atlasCaptionsRequired ?? false,
+  );
   const source = useWorkspaceData(
     [
       "revision",
@@ -383,6 +386,16 @@ export function Viewport({
   const [syncTick, setSyncTick] = useState(0);
   const [inputOpacityPreview, setInputOpacityPreview] = useState<number>();
   const viewingId = workspace.settings.viewingCameraId;
+  const frameState = (node: Workspace["nodes"][string]) => {
+    const caption = frameCaptionProgress(workspace, node.id, requireCaptions);
+    return {
+      error: caption?.error,
+      tasks: [
+        ...frameTasks(node, workspace.jobs),
+        ...(caption ? [caption.label] : []),
+      ],
+    };
+  };
   const compared = useMemo(
     () =>
       previewCamera ? undefined : referenceComparison(workspace, viewingId),
@@ -1867,10 +1880,7 @@ export function Viewport({
                     <div className="view-frame-actions">
                       <FrameLabel
                         slug={slugs.get(compared.frameId)!}
-                        tasks={frameTasks(
-                          workspace.nodes[compared.frameId],
-                          workspace.jobs,
-                        )}
+                        {...frameState(workspace.nodes[compared.frameId])}
                         selected={workspace.selection.includes(
                           compared.frameId,
                         )}
@@ -2041,7 +2051,7 @@ export function Viewport({
                 >
                   <FrameLabel
                     slug={slug}
-                    tasks={frameTasks(node, workspace.jobs)}
+                    {...frameState(node)}
                     selected={workspace.selection.includes(id)}
                     onSelect={() =>
                       void commandRef

@@ -3,6 +3,7 @@ import {
   atlasContext,
   atlasContextNodes,
   captureFrame,
+  captureRoot,
   sceneCamera,
   selectedPath,
   spatialContextFrames,
@@ -60,15 +61,20 @@ function contextCaptureIds(
   nodeIds: string[] | undefined,
   pathId: string | null | undefined,
   preferSelection: boolean,
+  requireCaptions: boolean,
 ) {
   const selectedOnly = workspace.settings.atlasPanel.selectedOnly;
   let nodes = atlasContextNodes(
     workspace,
     nodeIds ?? (selectedOnly ? workspace.selection : undefined),
     pathId,
+    requireCaptions,
   );
   if (preferSelection && nodeIds === undefined && !selectedOnly) {
-    const selected = atlasContextNodes(workspace, workspace.selection, pathId);
+    const selection = new Set(
+      workspace.selection.map((id) => captureRoot(workspace, id)?.id),
+    );
+    const selected = nodes.filter((node) => selection.has(node.id));
     if (selected.length) nodes = selected;
   }
   const participating = new Set(nodes.map((node) => node.id));
@@ -95,6 +101,7 @@ export function atlasPairCaption(
 export function generationInput(
   workspace: GenerationWorkspace,
   request: Generation,
+  requireCaptions = false,
 ): JobInput {
   const r = generationSchema.parse(request);
   const s = workspace.settings;
@@ -180,7 +187,7 @@ export function generationInput(
       const cached = s.enhancedCaption;
       return {
         kind: "atlas",
-        nodeIds: atlasContext(workspace, r.nodeIds, null).map(
+        nodeIds: atlasContext(workspace, r.nodeIds, null, requireCaptions).map(
           ({ node }) => node.id,
         ),
         cameras: [camera],
@@ -205,6 +212,7 @@ export function generationInput(
           r.nodeIds,
           pathId,
           r.context === "selection",
+          requireCaptions,
         ),
         contextPathId: pathId ?? undefined,
         cameras: [r.camera ?? currentCamera(workspace)],
@@ -221,7 +229,13 @@ export function generationInput(
           : r.contextPathId;
       return {
         kind: "splats",
-        nodeIds: contextCaptureIds(workspace, r.nodeIds, pathId, false),
+        nodeIds: contextCaptureIds(
+          workspace,
+          r.nodeIds,
+          pathId,
+          false,
+          requireCaptions,
+        ),
         prompt: r.prompt ?? s.prompt,
         enhancePrompt: s.enhancePrompt,
         refine: r.refine,
@@ -247,6 +261,7 @@ export function generationInput(
         r.nodeIds ??
           (s.atlasPanel.selectedOnly ? workspace.selection : undefined),
         pathId,
+        requireCaptions,
       );
       return {
         kind: "video",

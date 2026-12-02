@@ -29,7 +29,7 @@ import type { JobRunner } from "./jobs";
 import type { WorkspaceStore } from "./store";
 import { captureFrame } from "../../../core/captures";
 import { integrateAssets, integrateFrames } from "./integration";
-import { saveEnvironment } from "./environment";
+import { atlasCaptionsEnabled, saveEnvironment } from "./environment";
 
 export class CommandService {
   constructor(
@@ -345,9 +345,13 @@ export class CommandService {
         revision: state.revision + 1,
         nodeIds: [],
       };
-      if (command.decision.kind === "discard")
+      let enhanced: string | undefined;
+      if (command.decision.kind === "discard") {
         round.decision = { kind: "discard" };
-      else {
+        const compositionId = state.jobs[round.jobIds[0]]?.compositionJobId;
+        if (compositionId && !round.updateCaption && round.inputCaptionHashes)
+          enhanced = state.jobs[compositionId]?.enhancedViewCaption;
+      } else {
         const jobId = command.decision.jobId;
         const candidate = review.candidates.find((c) => c.id === jobId);
         if (review.phase !== "review" || !candidate?.assetId)
@@ -365,22 +369,7 @@ export class CommandService {
         if (!frameId) throw new Error("The chosen Atlas view cannot be placed");
         captureFrame(state, frameId);
         state.atlasRound!.decision = { kind: "keep", jobId, frameId };
-        const settings = state.settings;
-        if (round.updateCaption) {
-          if (settings.prompt !== round.caption) {
-            settings.prompt = round.caption;
-            settings.enhancedCaption = null;
-            settings.captionEpoch = (settings.captionEpoch ?? 0) + 1;
-          }
-        }
-        const enhanced = state.jobs[jobId].enhancedViewCaption;
-        if (
-          enhanced &&
-          (round.updateCaption ||
-            (settings.prompt === round.caption &&
-              (settings.captionEpoch ?? 0) === round.placement?.captionEpoch))
-        )
-          settings.enhancedCaption = { prompt: round.caption, text: enhanced };
+        enhanced = state.jobs[jobId].enhancedViewCaption;
         const edit = state.undo.at(-1)!;
         Object.assign(edit, {
           actorId: context.actorId,
@@ -388,6 +377,29 @@ export class CommandService {
         });
         Object.assign(result, { nodeIds, editId: edit.id });
       }
+      const settings = state.settings;
+      if (
+        command.decision.kind === "keep" &&
+        round.updateCaption &&
+        settings.prompt !== round.caption
+      ) {
+        settings.prompt = round.caption;
+        settings.enhancedCaption = null;
+        settings.captionEpoch = (settings.captionEpoch ?? 0) + 1;
+      }
+      if (
+        enhanced &&
+        (round.updateCaption ||
+          (settings.prompt === round.caption &&
+            (settings.captionEpoch ?? 0) === round.placement?.captionEpoch))
+      )
+        settings.enhancedCaption = {
+          prompt: round.caption,
+          text: enhanced,
+          ...(round.inputCaptionHashes && {
+            inputCaptionHashes: round.inputCaptionHashes,
+          }),
+        };
       state.receipts[context.requestId!] = { body, result };
       return result;
     });
@@ -408,6 +420,7 @@ export class CommandService {
         break;
       case "environment.configure":
         await saveEnvironment(command.values);
+        this.jobs.refreshReferenceCaptions();
         break;
       case "assets.trash":
         await moveAssetsToTrash(this.store, command.ids);
@@ -425,10 +438,14 @@ export class CommandService {
           const alternative = `atlas_choice_${id}`;
           const workspace = this.store.current;
           await this.jobs.submit(
-            generationInput(workspace, {
-              ...request,
-              seed: request.seed ?? randomInt(2147483647),
-            }),
+            generationInput(
+              workspace,
+              {
+                ...request,
+                seed: request.seed ?? randomInt(2147483647),
+              },
+              atlasCaptionsEnabled(),
+            ),
             id,
             undefined,
             context,
@@ -449,7 +466,7 @@ export class CommandService {
           };
         }
         jobId = await this.jobs.submit(
-          generationInput(this.store.current, request),
+          generationInput(this.store.current, request, atlasCaptionsEnabled()),
           id,
           undefined,
           context,

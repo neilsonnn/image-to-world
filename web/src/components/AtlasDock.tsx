@@ -1,3 +1,4 @@
+import { ConfirmActionDialog } from "./ConfirmActionDialog";
 import { FrameState } from "./FrameLabels";
 import { activeJobs, frameSlugs, frameTasks } from "../../../core/frame-work";
 import { SplatPanel } from "./SplatPanel";
@@ -7,10 +8,10 @@ import {
   Eye,
   EyeSlash,
   Gear,
+  Flag,
   ImageSquare,
   Lightning,
   SpinnerGap,
-  Snowflake,
   Trash,
   UploadSimple,
   X,
@@ -25,13 +26,21 @@ import {
   Text,
   Tooltip,
 } from "@radix-ui/themes";
-import { useEffect, useRef, type CSSProperties, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import {
   atlasContextNodes,
   captureFrameStatus,
   captureOrigin,
+  frameCaptionProgress,
   frameGuideDisplay,
   isVisible,
+  isGeneratedGuide,
   spatialContextFrames,
   selectedPath,
 } from "../../../core/captures";
@@ -47,7 +56,11 @@ import {
   type Workspace,
 } from "../../../core/schema";
 import type { SelectionState } from "../../../core/selection";
-import { useImageToWorldClient, useWorkspaceData } from "../lib/client";
+import {
+  useClientState,
+  useImageToWorldClient,
+  useWorkspaceData,
+} from "../lib/client";
 import { useGlobalShortcuts } from "../lib/shortcuts";
 import { useCollection } from "../lib/useCollection";
 import { liveViewportCamera } from "../lib/viewport-camera";
@@ -69,6 +82,7 @@ function useDockWorkspace() {
       "nodes",
       "assets",
       "jobs",
+      "atlasRound",
       "selection",
       "primaryId",
       "selectionAnchor",
@@ -127,18 +141,33 @@ function SpatialContext({
   /** Generation controls pinned beside the horizontal context strip. */
   children: ReactNode;
 }) {
-  const { safeCommand, upload, setError } = useImageToWorldClient();
+  const { command, safeCommand, upload, setError } = useImageToWorldClient();
+  const [restarting, setRestarting] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const strip = useRef<HTMLDivElement>(null);
+  const requireCaptions = useClientState(
+    (state) => state.status?.atlasCaptionsRequired ?? false,
+  );
   const path = selectedPath(workspace);
   const captures = spatialContextFrames(workspace);
   const slugs = frameSlugs(workspace.nodes);
   const captureIds = captures.map(({ id }) => id);
-  const context = atlasContextNodes(workspace, undefined, path?.id);
+  const context = atlasContextNodes(
+    workspace,
+    undefined,
+    path?.id,
+    requireCaptions,
+  );
   const generating = activeJobs(workspace.jobs)
     .filter((job) => job.input.kind === "atlas" && isActive(job))
     .sort((a, b) => a.createdAt - b.createdAt);
-  const inputCount = context.length;
+  const inputCount = context.filter(
+    (node) => captureFrameStatus(workspace, node.id).frame,
+  ).length;
+  const canRestart =
+    captures.some((node) => isGeneratedGuide(workspace, node)) ||
+    generating.length > 0 ||
+    Boolean(workspace.atlasRound && !workspace.atlasRound.decision);
   const guidesVisible =
     workspace.settings.display.showFrameGuides &&
     workspace.settings.display.showPoints;
@@ -248,6 +277,18 @@ function SpatialContext({
             <UploadSimple />
           </button>
         </Hint>
+        <Hint label="Remove generated Frames and keep inputs">
+          <Button
+            size="1"
+            variant="surface"
+            color="gray"
+            disabled={!canRestart}
+            onClick={() => setRestarting(true)}
+          >
+            <ArrowClockwise />
+            Restart
+          </Button>
+        </Hint>
         <input
           ref={fileInput}
           hidden
@@ -261,6 +302,13 @@ function SpatialContext({
           }}
         />
       </PanelHeader>
+      <ConfirmActionDialog
+        title="Restart from inputs?"
+        description="Generated Frames that haven’t been kept as inputs will leave the scene. Their assets stay in the project, and you can undo the removal."
+        open={restarting}
+        onOpenChange={setRestarting}
+        onConfirm={() => command({ type: "context.reset" })}
+      />
       <div className="atlas-dock-body">
         <div
           ref={strip}
@@ -276,6 +324,7 @@ function SpatialContext({
               id={node.id}
               slug={slugs.get(node.id)!}
               workspace={workspace}
+              requireCaptions={requireCaptions}
               inContext={context.some((item) => item.id === node.id)}
               itemProps={collection.getItemProps(node.id)}
               onSelect={(event) => collection.select(node.id, event)}
@@ -304,6 +353,7 @@ function CaptureTile({
   id,
   workspace,
   inContext,
+  requireCaptions,
   itemProps,
   onSelect,
 }: {
@@ -311,6 +361,7 @@ function CaptureTile({
   slug: string;
   workspace: DockWorkspace;
   inContext: boolean;
+  requireCaptions: boolean;
   itemProps: ReturnType<ReturnType<typeof useCollection>["getItemProps"]>;
   onSelect: (event: React.MouseEvent) => void;
 }) {
@@ -322,31 +373,36 @@ function CaptureTile({
     (sourceJob?.childJobId && workspace.jobs[sourceJob.childJobId]) ||
     sourceJob;
   const pending = isActive(job) ? job : undefined;
-  const failed = job?.status === "failed" && !asset?.camera ? job : undefined;
+  const caption = frameCaptionProgress(workspace, id, requireCaptions);
+  const failed =
+    job?.status === "failed" && !asset?.camera
+      ? job
+      : caption?.error
+        ? caption.job
+        : undefined;
   const visible = isVisible(workspace, node);
   const generated = captureOrigin(workspace, id) === "generated";
   const { error } = captureFrameStatus(workspace, id);
   const status = failed
-    ? (failed.error ?? "Posing failed")
-    : pending
-      ? pending.status === "queued"
-        ? "Queued"
-        : pending.message || "Posing"
-      : !visible
-        ? "Hidden from the context"
-        : !inContext
-          ? (error ?? "Excluded from the context")
-          : node.name;
+    ? (failed.error ?? caption?.error ?? "Posing failed")
+    : caption
+      ? caption.label
+      : pending
+        ? pending.status === "queued"
+          ? "Queued"
+          : pending.message || "Posing"
+        : !visible
+          ? "Hidden from the context"
+          : !inContext
+            ? (error ?? "Excluded from the context")
+            : node.name;
   const camera = asset?.camera?.intrinsics;
-  const setFrozen = () => {
-    const current = getWorkspace().nodes[id];
-    if (current)
-      void safeCommand({
-        type: "nodes.patch",
-        id,
-        patch: { contextFrozen: !current.contextFrozen },
-      });
-  };
+  const setInput = (contextFrozen: boolean) =>
+    void safeCommand({
+      type: "nodes.patch",
+      id,
+      patch: { contextFrozen },
+    });
   return (
     <ContextMenu.Root>
       <ContextMenu.Trigger>
@@ -372,7 +428,13 @@ function CaptureTile({
                 <ImageSquare size={18} />
               )}
               <span className="context-tile-status">
-                <FrameState tasks={frameTasks(node, workspace.jobs)} />
+                <FrameState
+                  tasks={[
+                    ...frameTasks(node, workspace.jobs),
+                    ...(caption ? [caption.label] : []),
+                  ]}
+                  error={failed ? status : undefined}
+                />
                 <span className="context-frame-slug">{slug}</span>
               </span>
             </div>
@@ -381,18 +443,18 @@ function CaptureTile({
             <Hint
               label={
                 node.contextFrozen
-                  ? "Frozen · grouped with imports at full guide opacity"
+                  ? "Input · kept when you restart"
                   : "Generated view"
               }
             >
               <span
                 className="context-tile-tag"
                 aria-label={
-                  node.contextFrozen ? "Frozen view" : "Generated view"
+                  node.contextFrozen ? "Input view" : "Generated view"
                 }
               >
                 {node.contextFrozen ? (
-                  <Snowflake />
+                  <Flag weight="fill" />
                 ) : (
                   <Aperture weight="fill" />
                 )}
@@ -400,6 +462,16 @@ function CaptureTile({
             </Hint>
           )}
           <div className={`context-tile-actions${failed ? " is-pinned" : ""}`}>
+            {generated && !node.contextFrozen && (
+              <Hint label="Keep as input">
+                <button
+                  aria-label={`Keep ${node.name} as input`}
+                  onClick={() => setInput(true)}
+                >
+                  <Flag />
+                </button>
+              </Hint>
+            )}
             {failed && (
               <Hint label="Retry generation">
                 <button
@@ -494,9 +566,9 @@ function CaptureTile({
         {generated && (
           <>
             <ContextMenu.Separator />
-            <ContextMenu.Item onSelect={setFrozen}>
-              <Snowflake />
-              {node.contextFrozen ? "Unfreeze" : "Freeze"}
+            <ContextMenu.Item onSelect={() => setInput(!node.contextFrozen)}>
+              <Flag />
+              {node.contextFrozen ? "Mark as generated" : "Keep as input"}
             </ContextMenu.Item>
           </>
         )}
@@ -561,13 +633,18 @@ function GeneratingTile({ job }: { job: JobSummary }) {
 
 function NewFrames({ workspace }: { workspace: DockWorkspace }) {
   const locked = lockedFormat(workspace);
+  const requireCaptions = useClientState(
+    (state) => state.status?.atlasCaptionsRequired ?? false,
+  );
   const { safeCommand } = useImageToWorldClient();
   const path = selectedPath(workspace);
   let blocked: string | null = null;
   try {
-    const input = generationInput(workspace, { kind: "view" });
+    const input = generationInput(workspace, { kind: "view" }, requireCaptions);
     if (input.kind === "atlas" && !input.nodeIds.length)
-      blocked = "Add posed images to the spatial context first";
+      blocked = requireCaptions
+        ? "Add a posed image and wait for its Atlas caption"
+        : "Add posed images to the spatial context first";
   } catch (cause) {
     blocked = cause instanceof Error ? cause.message : String(cause);
   }

@@ -67,6 +67,9 @@ export class WorkspaceStore {
   withJobAssets<T>(job: Job, work: () => Promise<T>) {
     return this.jobAssets.run(job, work);
   }
+  withLiveAssets<T>(work: () => Promise<T>) {
+    return this.jobAssets.exit(work);
+  }
   async pinAssets(snapshot: Workspace, inputs: unknown) {
     const ids = new Set<string>();
     const walk = (value: unknown): void => {
@@ -653,9 +656,19 @@ export class WorkspaceStore {
           delete state.assets[asset.id];
       for (const [file, info] of found) {
         const asset = byPath.get(file);
-        if (asset && asset.trashedAt === undefined)
+        if (asset && asset.trashedAt === undefined) {
+          const changed =
+            asset.size !== info.size || asset.modifiedAt !== info.modifiedAt;
+          if (
+            asset.kind === "image" &&
+            asset.camera &&
+            (changed || !asset.contentHash)
+          )
+            asset.contentHash = createHash("sha256")
+              .update(await readFile(path.join(this.assetsPath, file)))
+              .digest("hex");
           Object.assign(asset, info, { missing: false });
-        else if (asset) continue;
+        } else if (asset) continue;
         else {
           const id = `asset_${createHash("sha256").update(file).digest("hex").slice(0, 20)}`;
           state.assets[id] = this.fileAsset(id, file, info);

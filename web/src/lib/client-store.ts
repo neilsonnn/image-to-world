@@ -20,6 +20,7 @@ import type {
 export type Status = {
   workspacePath: string;
   worldLabsConfigured: boolean;
+  atlasCaptionsRequired: boolean;
   falConfigured: boolean;
   ffmpegAvailable: boolean;
   environment: EnvironmentStatus;

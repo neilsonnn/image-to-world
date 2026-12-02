@@ -314,10 +314,15 @@ export const settingsSchema = z.object({
   seedMode: z.enum(["auto", "locked"]).default("auto"),
   enhancePrompt: z.boolean().default(true),
   enhancedCaption: z
-    .object({ prompt: z.string(), text: z.string() })
+    .object({
+      prompt: z.string(),
+      text: z.string(),
+      inputCaptionHashes: z.array(z.string()).optional(),
+    })
     .nullable()
     .optional(),
   captionEpoch: z.number().int().nonnegative().optional(),
+  atlasResetEpoch: z.number().int().nonnegative().default(0),
   atlasDraft: z
     .object({
       camera: cameraSchema.optional(),
@@ -486,6 +491,10 @@ const atlasInputSchema = z.object({
   returnDepth: z.boolean().default(true),
   seed: number.int().default(42),
 });
+const atlasCaptionInputSchema = z.object({
+  kind: z.literal("atlasCaption"),
+  assetId: z.string(),
+});
 const atlasComposeInputSchema = z.object({
   kind: z.literal("atlasCompose"),
   assetIds: z.array(z.string()).min(1).max(32),
@@ -557,6 +566,7 @@ export const jobInputSchema = z.discriminatedUnion("kind", [
   poseInputSchema,
   atlasInputSchema,
   atlasComposeInputSchema,
+  atlasCaptionInputSchema,
   splatsInputSchema,
   videoInputSchema,
   falInputSchema,
@@ -627,6 +637,7 @@ export const jobSchema = z.object({
   choiceRoundId: z.string().optional(),
   compositionJobId: z.string().optional(),
   enhancedViewCaption: z.string().optional(),
+  referenceCaption: z.string().trim().min(1).max(4500).optional(),
   frameIndices: z.array(number.int().nonnegative()).optional(),
   cameras: z.array(cameraSchema).optional(),
   reconstructionScale: number.positive().optional(),
@@ -662,6 +673,7 @@ export const jobSummarySchema = jobSchema
       poseInputSchema.pick({ kind: true, nodeIds: true }),
       atlasInputSchema.pick({ kind: true, nodeIds: true }),
       atlasComposeInputSchema.pick({ kind: true }),
+      atlasCaptionInputSchema,
       splatsInputSchema.pick({ kind: true, nodeIds: true, refine: true }),
       videoInputSchema,
       falInputSchema.pick({ kind: true, model: true, buildKey: true }),
@@ -699,6 +711,7 @@ export const atlasRoundSchema = z.object({
   frameSlug: frameSlugSchema,
   requestText: z.string().trim().min(1).optional(),
   updateCaption: z.boolean().optional(),
+  inputCaptionHashes: z.array(z.string()).optional(),
   jobIds: z.tuple([z.string(), z.string()]),
   placement: z
     .object({
@@ -789,6 +802,7 @@ export function emptyWorkspace(): Workspace {
       grid: true,
       pointSize: 3,
       atlasReturnDepth: true,
+      atlasResetEpoch: 0,
       splatDraft: false,
       atlas: atlasContextSchema.parse({}),
       atlasPanel: {
@@ -964,6 +978,8 @@ export const commandSchema = z.discriminatedUnion("type", [
     name: z.string().trim().min(1).optional(),
   }),
   z.object({ type: z.literal("caption.clear") }),
+  z.object({ type: z.literal("context.checkpoint") }),
+  z.object({ type: z.literal("context.reset") }),
   z.object({
     type: z.literal("environment.configure"),
     values: environmentPatchSchema,
@@ -1040,6 +1056,7 @@ export const commandSchema = z.discriminatedUnion("type", [
     type: z.literal("workspace.update"),
     name: z.string().min(1).optional(),
     settings: settingsSchema
+      .omit({ atlasResetEpoch: true })
       .partial()
       .extend({
         collections: collectionSettingsSchema.partial().optional(),

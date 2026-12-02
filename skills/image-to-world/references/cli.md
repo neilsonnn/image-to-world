@@ -167,7 +167,11 @@ estimates a joint set; its relative camera baseline is retained.
 
 Cameras use XYZW quaternions and camera-to-world poses. `rub` is Three.js right/up/
 backward; `rdf` is accepted and converted. Intrinsics are in pixels. Atlas accepts
-capture IDs or child IDs; `context list` reports currently usable captures.
+capture IDs or child IDs. `context list` reports usable Frames in `activeIds`
+and their cached per-image captions in `captions`. With a beta URL and key
+configured, the editor captions posed images in the background and requires
+a completed caption to use them as Atlas context. `jobs wait <pose-job-id>
+--ready` includes caption readiness. Retry a failed caption with its job ID.
 While viewing a camera, WASD, right-drag, scroll, and pinch leave viewing mode
 and continue from the visible pose and lens. Escape or `camera free` restores
 the previous free view instead. `camera.release` accepts an optional `camera`
@@ -184,8 +188,10 @@ bun run image-to-world context exclude <capture-id>
 bun run image-to-world context include <capture-id>
 bun run image-to-world context solo <capture-id>
 bun run image-to-world context solo
-bun run image-to-world context freeze <capture-id>
-bun run image-to-world context unfreeze <capture-id>
+bun run image-to-world context promote <capture-id>
+bun run image-to-world context demote <capture-id>
+bun run image-to-world context checkpoint
+bun run image-to-world context reset
 bun run image-to-world path create <camera-id> <camera-id> --target-frames 36
 bun run image-to-world context exclude <capture-id> --path <path-id>
 ```
@@ -194,9 +200,12 @@ Hide changes scene visibility. Exclusion changes generation membership. Solo
 narrows context and the viewport; an empty `context solo` clears it. `--path`
 addresses independent context settings on a camera path; omission addresses the
 global context. Context lists imports first, then generated Frames, in scene hierarchy
-order within each group. Freeze promotes a generated Frame into the import group;
-it does not lock transforms, image editing, or generation. Reorder Frames in the
-scene hierarchy to change their order within a group.
+order within each group. Promote keeps a generated Frame as an input. Checkpoint
+promotes all current generated Frames. Reset discards the open comparison and
+removes unpromoted generated Frames in one undoable scene edit. Their files stay
+in the asset library. Imported Frames, promoted Frames and independent scene
+objects stay in place. Reorder Frames in the hierarchy to change their order
+within a group.
 
 All nodes share parent, transform, visibility, and selection. Use `scene put
 --file nodes.json` for exact records or `scene transform <id>...` for common edits.

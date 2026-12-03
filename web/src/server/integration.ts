@@ -1,7 +1,7 @@
 import { imageIndex } from "../../../core/images";
-import type { Camera, Workspace } from "../../../core/schema";
+import type { AtlasRound, Camera, Workspace } from "../../../core/schema";
 import { applyCommand } from "../../../core/commands";
-import { createCapture } from "../../../core/captures";
+import { captureFrame, createCapture } from "../../../core/captures";
 import { availableSlug, frameSlugs } from "../../../core/frame-work";
 import type { WorkspaceStore } from "./store";
 
@@ -84,4 +84,51 @@ export function integrateAssets(
     signal?.throwIfAborted();
     return integrateFrames(state, assetIds, placement, jobId);
   });
+}
+
+export function keepAtlasView(
+  state: Workspace,
+  round: AtlasRound,
+  jobId: string,
+  assetId: string,
+) {
+  const nodeIds = integrateFrames(state, [assetId], undefined, jobId, {
+    name: round.caption.slice(0, 80),
+    slug: round.frameSlug,
+  });
+  const frameId = nodeIds[0];
+  if (!frameId) throw new Error("The Atlas view cannot be placed");
+  captureFrame(state, frameId);
+  state.atlasRound!.decision = { kind: "keep", jobId, frameId };
+  return nodeIds;
+}
+
+export function saveAtlasRoundCaption(
+  state: Workspace,
+  round: AtlasRound,
+  enhanced?: string,
+) {
+  const settings = state.settings;
+  if (
+    round.decision?.kind === "keep" &&
+    round.updateCaption &&
+    settings.prompt !== round.caption
+  ) {
+    settings.prompt = round.caption;
+    settings.enhancedCaption = null;
+    settings.captionEpoch = (settings.captionEpoch ?? 0) + 1;
+  }
+  if (
+    enhanced &&
+    (round.updateCaption ||
+      (settings.prompt === round.caption &&
+        (settings.captionEpoch ?? 0) === round.placement?.captionEpoch))
+  )
+    settings.enhancedCaption = {
+      prompt: round.caption,
+      text: enhanced,
+      ...(round.inputCaptionHashes && {
+        inputCaptionHashes: round.inputCaptionHashes,
+      }),
+    };
 }

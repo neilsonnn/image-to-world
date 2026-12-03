@@ -3,6 +3,7 @@ import {
   atlasContext,
   atlasContextNodes,
   captureFrame,
+  captureRoot,
   sceneCamera,
   selectedPath,
   spatialContextFrames,
@@ -51,7 +52,7 @@ type GenerationWorkspace = Pick<
       | "seed"
       | "enhancePrompt"
     > &
-      Partial<Pick<Workspace["settings"], "enhancedCaption">>;
+      Partial<Pick<Workspace["settings"], "enhancedCaption" | "atlasDraft">>;
   };
 
 /** Capture IDs for Atlas context; `preferSelection` uses selected captures when any qualify. */
@@ -60,15 +61,20 @@ function contextCaptureIds(
   nodeIds: string[] | undefined,
   pathId: string | null | undefined,
   preferSelection: boolean,
+  requireCaptions: boolean,
 ) {
   const selectedOnly = workspace.settings.atlasPanel.selectedOnly;
   let nodes = atlasContextNodes(
     workspace,
     nodeIds ?? (selectedOnly ? workspace.selection : undefined),
     pathId,
+    requireCaptions,
   );
   if (preferSelection && nodeIds === undefined && !selectedOnly) {
-    const selected = atlasContextNodes(workspace, workspace.selection, pathId);
+    const selection = new Set(
+      workspace.selection.map((id) => captureRoot(workspace, id)?.id),
+    );
+    const selected = nodes.filter((node) => selection.has(node.id));
     if (selected.length) nodes = selected;
   }
   const participating = new Set(nodes.map((node) => node.id));
@@ -78,20 +84,24 @@ function contextCaptureIds(
 }
 
 export function atlasPairCaption(
-  workspace: Pick<GenerationWorkspace, "atlasRound" | "settings">,
+  workspace: Partial<Pick<Workspace, "atlasRound">> & {
+    settings: Pick<Workspace["settings"], "prompt" | "atlasDraft">;
+  },
   prompt?: string,
 ) {
   if (prompt !== undefined) return prompt;
   const { atlasRound, settings } = workspace;
   return (
-    settings.prompt ||
-    (atlasRound?.decision?.kind === "keep" ? atlasRound.caption : "")
+    settings.atlasDraft?.prompt ??
+    (settings.prompt ||
+      (atlasRound?.decision?.kind === "keep" ? atlasRound.caption : ""))
   );
 }
 
 export function generationInput(
   workspace: GenerationWorkspace,
   request: Generation,
+  requireCaptions = false,
 ): JobInput {
   const r = generationSchema.parse(request);
   const s = workspace.settings;
@@ -170,19 +180,22 @@ export function generationInput(
       };
     }
     case "view.pair": {
+      const camera = r.camera ?? s.atlasDraft?.camera;
+      if (!camera)
+        throw new Error("Confirm a camera placement or supply a camera");
       const caption = atlasPairCaption(workspace, r.prompt);
       const cached = s.enhancedCaption;
       return {
         kind: "atlas",
-        nodeIds: atlasContext(workspace, r.nodeIds, null).map(
+        nodeIds: atlasContext(workspace, r.nodeIds, null, requireCaptions).map(
           ({ node }) => node.id,
         ),
-        cameras: [r.camera],
+        cameras: [camera],
         prompt:
           r.prompt === undefined && cached?.prompt === caption
             ? cached.text
             : caption,
-        enhancePrompt: r.prompt !== undefined,
+        enhancePrompt: false,
         returnDepth: true,
         seed: r.seed ?? s.seed,
       };
@@ -199,6 +212,7 @@ export function generationInput(
           r.nodeIds,
           pathId,
           r.context === "selection",
+          requireCaptions,
         ),
         contextPathId: pathId ?? undefined,
         cameras: [r.camera ?? currentCamera(workspace)],
@@ -215,7 +229,13 @@ export function generationInput(
           : r.contextPathId;
       return {
         kind: "splats",
-        nodeIds: contextCaptureIds(workspace, r.nodeIds, pathId, false),
+        nodeIds: contextCaptureIds(
+          workspace,
+          r.nodeIds,
+          pathId,
+          false,
+          requireCaptions,
+        ),
         prompt: r.prompt ?? s.prompt,
         enhancePrompt: s.enhancePrompt,
         refine: r.refine,
@@ -241,6 +261,7 @@ export function generationInput(
         r.nodeIds ??
           (s.atlasPanel.selectedOnly ? workspace.selection : undefined),
         pathId,
+        requireCaptions,
       );
       return {
         kind: "video",

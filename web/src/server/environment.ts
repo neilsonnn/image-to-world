@@ -1,3 +1,4 @@
+import { DEFAULT_BASE_URL } from "@worldlabsai/client";
 import { readFileSync } from "node:fs";
 import { mkdir, writeFile, rename, rm } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -30,6 +31,24 @@ function configText() {
 export function environmentValue(name: string) {
   const saved = parseEnv(configText());
   return Object.hasOwn(saved, name) ? saved[name] : process.env[name];
+}
+
+export function worldLabsBaseUrl() {
+  return (
+    environmentValue("WLT_API_BASE_URL")
+      ?.trim()
+      .replace(/\/+$/, "")
+      .replace(/\/api\/v2$/, "") || undefined
+  );
+}
+
+export function atlasCaptionsEnabled() {
+  const base = worldLabsBaseUrl();
+  return Boolean(
+    base &&
+    base !== DEFAULT_BASE_URL &&
+    environmentValue("WLT_API_KEY")?.trim(),
+  );
 }
 
 export function environmentStatus(): EnvironmentStatus {

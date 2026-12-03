@@ -1,4 +1,4 @@
-import { Check, SpinnerGap } from "@phosphor-icons/react";
+import { Check, SpinnerGap, WarningCircle } from "@phosphor-icons/react";
 import { Button, Popover, TextArea, Tooltip } from "@radix-ui/themes";
 import { useState } from "react";
 import {
@@ -12,12 +12,24 @@ import { useImageToWorldClient } from "../lib/client";
 import type { Asset } from "../../../core/schema";
 import { assetUrl } from "../../../core/schema";
 
-export function FrameState({ tasks }: { tasks: string[] }) {
-  const label = tasks.length ? tasks.join(" · ") : "Work complete";
+export function FrameState({
+  tasks,
+  error,
+}: {
+  tasks: string[];
+  error?: string;
+}) {
+  const label = error ?? (tasks.length ? tasks.join(" · ") : "Work complete");
   return (
     <Tooltip content={label} delayDuration={0} className="scene-label-tooltip">
       <span className="frame-state" aria-label={label} tabIndex={0}>
-        {tasks.length ? <SpinnerGap className="spin" /> : <Check />}
+        {error ? (
+          <WarningCircle />
+        ) : tasks.length ? (
+          <SpinnerGap className="spin" />
+        ) : (
+          <Check />
+        )}
       </span>
     </Tooltip>
   );

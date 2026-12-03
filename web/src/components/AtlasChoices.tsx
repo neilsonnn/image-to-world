@@ -17,7 +17,8 @@ import { ToolbarIconButton } from "./ui";
 export function AtlasChoices() {
   const workspace = useWorkspaceData(["atlasRound", "jobs", "assets"], []);
   const { command } = useImageToWorldClient();
-  const round = atlasReview(workspace);
+  const round =
+    workspace.atlasRound?.jobIds.length === 2 ? atlasReview(workspace) : null;
   const dialog = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -26,7 +27,7 @@ export function AtlasChoices() {
   const phase = round?.phase;
   useEffect(() => {
     setError("");
-    setOpen(phase === "generating" || phase === "review" || phase === "failed");
+    setOpen(phase === "review" || phase === "failed");
   }, [id, phase]);
 
   if (!round || round.decision) return null;

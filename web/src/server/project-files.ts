@@ -82,6 +82,19 @@ export function sessionPatch(p: FieldPatch) {
 
 export class JobFiles {
   constructor(private root: string) {}
+  private referenceCaptionPath(hash: string) {
+    if (!/^[a-f0-9]{64}$/.test(hash)) throw new Error("Invalid caption hash");
+    return path.join(this.root, "jobs", ".reference-captions", hash + ".json");
+  }
+  async readReferenceCaption(hash: string): Promise<string | undefined> {
+    const caption = await optionalJson(this.referenceCaptionPath(hash));
+    if (typeof caption === "string" && caption.length <= 4500) return caption;
+  }
+  async saveReferenceCaption(hash: string, caption: string) {
+    const file = this.referenceCaptionPath(hash);
+    await mkdir(path.dirname(file), { recursive: true });
+    await atomicJson(file, caption);
+  }
   dir(id: string) {
     if (!/^[a-zA-Z0-9_-]+$/.test(id)) throw new Error("Invalid job ID");
     return path.join(this.root, "jobs", id);

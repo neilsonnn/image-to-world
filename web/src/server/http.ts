@@ -10,7 +10,11 @@ import { cameraSchema } from "../../../core/schema";
 import { JobRunner } from "./jobs";
 import { WorkspaceStore } from "./store";
 import { ffmpegPath } from "./video";
-import { environmentValue, environmentStatus } from "./environment";
+import {
+  atlasCaptionsEnabled,
+  environmentValue,
+  environmentStatus,
+} from "./environment";
 import {
   commandContextSchema,
   CommandConflict,
@@ -120,6 +124,7 @@ export async function createService(root: string) {
           return Response.json({
             application: "image-to-world",
             workspacePath: store.root,
+            atlasCaptionsRequired: atlasCaptionsEnabled(),
             worldLabsConfigured: !!environmentValue("WLT_API_KEY")?.trim(),
             falConfigured: !!environmentValue("FAL_KEY"),
             rendererAvailable: !!rendererExecutable(),

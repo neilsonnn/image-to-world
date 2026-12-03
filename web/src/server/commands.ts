@@ -13,7 +13,12 @@ import {
 import { operationName, activityTargets } from "../../../core/activity";
 import { moveAssetsToTrash, revealAsset } from "./asset-files";
 import { applyCommand, isNavigation } from "../../../core/commands";
-import { atlasPairCaption, generationInput } from "../../../core/generation";
+import {
+  atlasPairCaption,
+  currentCamera,
+  generationInput,
+} from "../../../core/generation";
+import { aimCamera } from "../../../core/cameras";
 import { frameAssets, frameAt } from "../../../core/frames";
 import {
   commandSchema,
@@ -22,9 +27,12 @@ import {
 } from "../../../core/schema";
 import type { JobRunner } from "./jobs";
 import type { WorkspaceStore } from "./store";
-import { captureFrame } from "../../../core/captures";
-import { integrateAssets, integrateFrames } from "./integration";
-import { saveEnvironment } from "./environment";
+import {
+  integrateAssets,
+  keepAtlasView,
+  saveAtlasRoundCaption,
+} from "./integration";
+import { atlasCaptionsEnabled, saveEnvironment } from "./environment";
 
 export class CommandService {
   constructor(
@@ -73,6 +81,42 @@ export class CommandService {
     const command = commandSchema.parse(input);
     const context = commandContextSchema.parse(metadata);
     context.requestId ??= crypto.randomUUID();
+    if (command.type === "camera.solve") {
+      const state = this.store.current;
+      checkPreconditions(state, context);
+      const activity = {
+        actorId: context.actorId,
+        requestId: context.requestId,
+        operation: command.type,
+        name: operationName(command),
+        detail: "trace",
+      } as const;
+      this.store.recordActivity({
+        ...activity,
+        phase: "started",
+        severity: "info",
+      });
+      try {
+        const camera = aimCamera(
+          state,
+          command.aim,
+          currentCamera(state).intrinsics,
+        );
+        this.store.recordActivity({
+          ...activity,
+          phase: "succeeded",
+          severity: "info",
+        });
+        return { revision: state.revision, camera };
+      } catch (error) {
+        this.store.recordActivity({
+          ...activity,
+          phase: "failed",
+          severity: "error",
+        });
+        throw error;
+      }
+    }
     const body = createHash("sha256")
       .update(
         canonical({
@@ -101,7 +145,11 @@ export class CommandService {
             jobId,
             ...(command.type === "generation.submit" &&
             command.request.kind === "view.pair"
-              ? { jobIds: [jobId, `atlas_choice_${jobId}`] }
+              ? {
+                  jobIds: command.request.autoKeep
+                    ? [jobId]
+                    : [jobId, `atlas_choice_${jobId}`],
+                }
               : {}),
           };
           await this.store.saveJobReceipt(context.requestId, { body, result });
@@ -297,47 +345,33 @@ export class CommandService {
     return this.store.updateScene((state) => {
       checkPreconditions(state, context);
       const review = atlasReview(state);
-      if (!review || review.id !== command.id || review.decision)
+      if (
+        !review ||
+        review.id !== command.id ||
+        review.decision ||
+        review.jobIds.length !== 2
+      )
         throw new Error("This Atlas comparison is no longer open");
       const round = state.atlasRound!;
       const result: CommandResult = {
         revision: state.revision + 1,
         nodeIds: [],
       };
-      if (command.decision.kind === "discard")
+      let enhanced: string | undefined;
+      if (command.decision.kind === "discard") {
         round.decision = { kind: "discard" };
-      else {
+        const compositionId = state.jobs[round.jobIds[0]]?.compositionJobId;
+        if (compositionId && !round.updateCaption && round.inputCaptionHashes)
+          enhanced = state.jobs[compositionId]?.enhancedViewCaption;
+      } else {
         const jobId = command.decision.jobId;
         const candidate = review.candidates.find((c) => c.id === jobId);
         if (review.phase !== "review" || !candidate?.assetId)
           throw new Error(
             "Wait for two posed results and choose a view from this comparison",
           );
-        const nodeIds = integrateFrames(
-          state,
-          [candidate.assetId],
-          undefined,
-          jobId,
-          { name: review.caption.slice(0, 80), slug: review.frameSlug },
-        );
-        const frameId = nodeIds[0];
-        if (!frameId) throw new Error("The chosen Atlas view cannot be placed");
-        captureFrame(state, frameId);
-        state.atlasRound!.decision = { kind: "keep", jobId, frameId };
-        const settings = state.settings;
-        if (round.updateCaption) {
-          if (settings.prompt !== round.caption) {
-            settings.prompt = round.caption;
-            settings.enhancedCaption = null;
-            settings.captionEpoch = (settings.captionEpoch ?? 0) + 1;
-          }
-          const enhanced = state.jobs[jobId].enhancedViewCaption;
-          if (enhanced)
-            settings.enhancedCaption = {
-              prompt: round.caption,
-              text: enhanced,
-            };
-        }
+        const nodeIds = keepAtlasView(state, round, jobId, candidate.assetId);
+        enhanced = state.jobs[jobId].enhancedViewCaption;
         const edit = state.undo.at(-1)!;
         Object.assign(edit, {
           actorId: context.actorId,
@@ -345,6 +379,7 @@ export class CommandService {
         });
         Object.assign(result, { nodeIds, editId: edit.id });
       }
+      saveAtlasRoundCaption(state, state.atlasRound!, enhanced);
       state.receipts[context.requestId!] = { body, result };
       return result;
     });
@@ -365,6 +400,7 @@ export class CommandService {
         break;
       case "environment.configure":
         await saveEnvironment(command.values);
+        this.jobs.refreshReferenceCaptions();
         break;
       case "assets.trash":
         await moveAssetsToTrash(this.store, command.ids);
@@ -379,13 +415,19 @@ export class CommandService {
         const { request } = command;
         const id = await this.submissionId(command, context.requestId!);
         if (request.kind === "view.pair") {
-          const alternative = `atlas_choice_${id}`;
+          const alternative = request.autoKeep
+            ? undefined
+            : `atlas_choice_${id}`;
           const workspace = this.store.current;
           await this.jobs.submit(
-            generationInput(workspace, {
-              ...request,
-              seed: request.seed ?? randomInt(2147483647),
-            }),
+            generationInput(
+              workspace,
+              {
+                ...request,
+                seed: request.seed ?? randomInt(2147483647),
+              },
+              atlasCaptionsEnabled(),
+            ),
             id,
             undefined,
             context,
@@ -394,17 +436,19 @@ export class CommandService {
               caption: atlasPairCaption(workspace, request.prompt),
               frameSlug: request.frameSlug,
               requestText: request.requestText,
-              updateCaption: request.prompt !== undefined,
+              updateCaption:
+                request.prompt !== undefined ||
+                workspace.settings.atlasDraft?.prompt !== undefined,
             },
           );
           return {
             revision: this.store.revision,
             jobId: id,
-            jobIds: [id, alternative],
+            jobIds: alternative ? [id, alternative] : [id],
           };
         }
         jobId = await this.jobs.submit(
-          generationInput(this.store.current, request),
+          generationInput(this.store.current, request, atlasCaptionsEnabled()),
           id,
           undefined,
           context,

@@ -1,3 +1,4 @@
+import type { AtlasComposePromptRequest } from "@worldlabsai/client";
 import { selectedImageOperation } from "../../../core/image-operation";
 import { applyCommand } from "../../../core/commands";
 import { createCapture } from "../../../core/captures";
@@ -756,7 +757,7 @@ async function generatedSceneFixture(
   hooks: {
     beforeFal?: () => Promise<void>;
     beforeAtlas?: () => Promise<void>;
-    atlasCaption?: (seed: number) => string;
+    beforeCompose?: (body: AtlasComposePromptRequest) => Promise<void>;
     beforePose?: () => Promise<void>;
   } = {},
 ) {
@@ -794,6 +795,7 @@ async function generatedSceneFixture(
     }),
   );
   const requests: any[] = [];
+  const compositions: AtlasComposePromptRequest[] = [];
   const falRequests: any[] = [];
   let uploads = 0,
     poses = 0;
@@ -813,6 +815,26 @@ async function generatedSceneFixture(
         if (url.includes(":completeUpload"))
           return Response.json({ id: `upload-${uploads}` });
         if (url.endsWith("/upload")) return new Response("");
+        if (url.includes("atlasComposePrompt")) {
+          const body = (await request.json()) as AtlasComposePromptRequest;
+          expect(body.frames.length).toBeGreaterThan(0);
+          expect(body).not.toHaveProperty("references");
+          expect(body).not.toHaveProperty("referenceCaptions");
+          compositions.push(body);
+          await hooks.beforeCompose?.(body);
+          return Response.json({
+            id: `compose-${compositions.length}`,
+            done: true,
+            response: {
+              enhancedPrompt: `{"scene":${JSON.stringify(body.prompt ?? "From the reference")}}`,
+              frames: body.frames.map((frame) =>
+                "caption" in frame
+                  ? frame
+                  : { caption: '{"image":"A detailed caption"}' },
+              ),
+            },
+          });
+        }
         if (url.includes("atlasGenerate")) {
           const body = (await request.json()) as any;
           requests.push(body);
@@ -821,9 +843,7 @@ async function generatedSceneFixture(
             id: `atlas-${requests.length}`,
             done: true,
             response: {
-              promptUsed:
-                hooks.atlasCaption?.(body.modelParameters.seed) ??
-                "Enhanced scene description",
+              promptUsed: "Enhanced scene description",
               frames: body.targetCameras.map((camera: any) => ({
                 camera,
                 imageAsset: { url: "https://fixture.example/frame.png" },
@@ -896,6 +916,7 @@ async function generatedSceneFixture(
     image,
     camera,
     requests,
+    compositions,
     poseCount: () => poses,
     falRequests,
   };
@@ -1448,12 +1469,61 @@ for (const action of ["delete", "undo", "replace"] as const) {
   });
 }
 
+test("Atlas Auto build keeps one view and reuses its camera and caption on the next round", async () => {
+  const gate = Promise.withResolvers<void>();
+  const { store, commands, camera, requests, compositions } =
+    await generatedSceneFixture(true, { beforeAtlas: () => gate.promise });
+  cleanups.push(async () => gate.resolve());
+  camera.extrinsics.position = [2, 1.5, 0];
+  const first = await commands.execute({
+    type: "generation.submit",
+    request: {
+      kind: "view.pair",
+      autoKeep: true,
+      camera,
+      prompt: "Look into the pump room",
+      frameSlug: "pump-room",
+    },
+  });
+  expect(first.jobIds).toEqual([first.jobId!]);
+  const placement = store.current.atlasRound?.placement;
+  expect(placement?.target.extrinsics.position).toEqual([2, 1.5, 0]);
+  expect(store.current.nodes[placement!.nodeId].kind).toBe("camera");
+  expect(store.current.atlasRound?.decision).toBeUndefined();
+
+  gate.resolve();
+  expect((await done(store, first.jobId!)).status).toBe("succeeded");
+  expect(requests).toHaveLength(1);
+  const kept = store.current.atlasRound?.decision;
+  expect(kept?.kind).toBe("keep");
+  if (kept?.kind !== "keep") throw new Error("Expected a kept Atlas view");
+  expect(store.current.nodes[kept.frameId].frameSlug).toBe("pump-room");
+  expect(store.current.settings.enhancedCaption?.text).toBe(requests[0].prompt);
+
+  const compositionCount = compositions.length;
+  camera.extrinsics.position = [3, 1.5, 0];
+  const second = await commands.execute({
+    type: "generation.submit",
+    request: {
+      kind: "view.pair",
+      autoKeep: true,
+      camera,
+      frameSlug: "pump-room-side",
+    },
+  });
+  expect((await done(store, second.jobId!)).status).toBe("succeeded");
+  expect(requests).toHaveLength(2);
+  expect(requests[1].prompt).toBe(requests[0].prompt);
+  expect(requests[1].enhancePrompt).toBe(false);
+  expect(compositions).toHaveLength(compositionCount);
+  expect(store.current.atlasRound?.placement?.nodeId).toBe(placement!.nodeId);
+});
+
 test("Atlas queues two variants of one frozen shot and keeps only the editor's choice", async () => {
   const gate = Promise.withResolvers<void>();
   const { store, runner, commands, camera, requests } =
     await generatedSceneFixture(true, {
       beforeAtlas: () => gate.promise,
-      atlasCaption: (seed) => `Enhanced description for ${seed}`,
     });
   cleanups.push(async () => gate.resolve());
   const { atlasReview } = await import("../../../core/atlas-review");
@@ -1461,6 +1531,7 @@ test("Atlas queues two variants of one frozen shot and keeps only the editor's c
   const before = Object.keys(store.current.nodes);
   camera.extrinsics.position = [2, 1.5, 0];
   const caption = "Look into the flooded pump room";
+  const enhancedCaption = `{"scene":${JSON.stringify(caption)}}`;
   const requestText = "Let’s see the pump room.";
   const frameSlug = "flooded-pump-room";
   const request = {
@@ -1503,13 +1574,21 @@ test("Atlas queues two variants of one frozen shot and keeps only the editor's c
   expect(requests.map((r) => r.modelParameters.seed).sort()).toEqual([
     270, 271,
   ]);
-  expect(requests.map((r) => r.prompt)).toEqual([caption, caption]);
-  expect(requests.map((r) => r.enhancePrompt)).toEqual([true, true]);
+  expect(requests.map((r) => r.prompt)).toEqual([
+    enhancedCaption,
+    enhancedCaption,
+  ]);
+  expect(requests.map((r) => r.enhancePrompt)).toEqual([false, false]);
   expect(store.current.settings.enhancedCaption).toBeUndefined();
   expect(requests[0].targetCameras).toEqual(requests[1].targetCameras);
   expect(requests[0].targetCameras[0].extrinsics.position).toEqual([2, 1.5, 0]);
   expect(jobs[0].contextSnapshot).toEqual(jobs[1].contextSnapshot);
-  expect(Object.keys(store.current.nodes)).toEqual(before);
+  const placement = atlasReview(store.current)?.placement;
+  expect(Object.keys(store.current.nodes)).toEqual([
+    ...before,
+    placement!.nodeId,
+  ]);
+  expect(store.current.nodes[placement!.nodeId].kind).toBe("camera");
   expect(atlasReview(store.current)?.phase).toBe("review");
   await expect(
     commands.execute({ type: "frames.integrate", jobId: ids[0] }),
@@ -1529,7 +1608,7 @@ test("Atlas queues two variants of one frozen shot and keeps only the editor's c
   const kept = await commands.execute(choice, { interactive: true });
   expect(store.current.settings.enhancedCaption).toEqual({
     prompt: caption,
-    text: "Enhanced description for 271",
+    text: enhancedCaption,
   });
 
   const winner = kept.nodeIds![0];
@@ -1566,8 +1645,8 @@ test("Atlas queues two variants of one frozen shot and keeps only the editor's c
   });
   const nextJobs = await Promise.all(next.jobIds!.map((id) => done(store, id)));
   expect(requests.slice(2).map((r) => r.prompt)).toEqual([
-    "Enhanced description for 271",
-    "Enhanced description for 271",
+    enhancedCaption,
+    enhancedCaption,
   ]);
   expect(requests.slice(2).map((r) => r.enhancePrompt)).toEqual([false, false]);
   expect(
@@ -1614,7 +1693,30 @@ test("Atlas queues two variants of one frozen shot and keeps only the editor's c
   expect(secondFrame.frameSlug).not.toBe(frameSlug);
 });
 
-test("camera-only Atlas requests use the current description before enhancement and discard on missing depth", async () => {
+test("solving an Atlas camera reports placement progress without writing the scene", async () => {
+  const { store, commands } = await generatedSceneFixture();
+  const revision = store.revision;
+  const solution = await commands.execute(
+    {
+      type: "camera.solve",
+      aim: { position: [2, 1.5, 0], target: [2, 1.5, -2], frameId: null },
+    },
+    { actorId: "Camera planner", requestId: "planning-shot" },
+  );
+  expect(solution.camera?.extrinsics.position).toEqual([2, 1.5, 0]);
+  expect(store.revision).toBe(revision);
+  expect(
+    store
+      .activitySnapshot()
+      .events.filter((event) => event.requestId === "planning-shot")
+      .map(({ operation, phase }) => [operation, phase]),
+  ).toEqual([
+    ["camera.solve", "started"],
+    ["camera.solve", "succeeded"],
+  ]);
+});
+
+test("the first Atlas pair composes the current description and can discard results missing depth", async () => {
   const { store, commands, camera, requests } =
     await generatedSceneFixture(false);
   await commands.execute({
@@ -1630,8 +1732,8 @@ test("camera-only Atlas requests use the current description before enhancement 
   for (const id of jobIds!)
     expect((await done(store, id)).error).toContain("without posed depth");
   expect(requests.map((r) => r.prompt)).toEqual([
-    "Service tunnel",
-    "Service tunnel",
+    '{"scene":"Service tunnel"}',
+    '{"scene":"Service tunnel"}',
   ]);
   expect(requests.map((r) => r.enhancePrompt)).toEqual([false, false]);
   const { atlasReview } = await import("../../../core/atlas-review");
@@ -1641,7 +1743,335 @@ test("camera-only Atlas requests use the current description before enhancement 
     { interactive: true },
   );
   expect(atlasReview(store.current)?.phase).toBe("discard");
-  expect(Object.keys(store.current.nodes)).toEqual(before);
+  expect(Object.keys(store.current.nodes)).toEqual([
+    ...before,
+    atlasReview(store.current)!.placement!.nodeId,
+  ]);
+});
+
+test("Atlas waits for per-image captions and adds ready imports to the next pair", async () => {
+  const poseGate = Promise.withResolvers<void>();
+  const atlasGate = Promise.withResolvers<void>();
+  const captionGate = Promise.withResolvers<void>();
+  const captionStarted = Promise.withResolvers<void>();
+  let holdCaptions = false;
+  const { store, commands, camera, requests, compositions } =
+    await generatedSceneFixture(true, {
+      beforePose: () => poseGate.promise,
+      beforeAtlas: () => atlasGate.promise,
+      beforeCompose: (body) => {
+        if (
+          holdCaptions &&
+          !body.prompt &&
+          body.frames.some((frame) => "imageAsset" in frame)
+        ) {
+          captionStarted.resolve();
+          return captionGate.promise;
+        }
+        return Promise.resolve();
+      },
+    });
+  cleanups.push(async () => {
+    poseGate.resolve();
+    atlasGate.resolve();
+    captionGate.resolve();
+  });
+  const { frameReferenceCaption, referenceCaptionJobId } =
+    await import("../../../core/captures");
+  await commands.execute({
+    type: "environment.configure",
+    values: { WLT_API_BASE_URL: "https://fixture.example/api/v2" },
+  });
+  const sourceAssetId = store.current.nodes["source-capture"].assetId!;
+  const initialCaption = await done(
+    store,
+    referenceCaptionJobId(store.current.assets[sourceAssetId].contentHash!),
+  );
+  expect(initialCaption.referenceCaption).toBeTruthy();
+
+  holdCaptions = true;
+  const source = await store.importFile(png("blue"), "new-input.png");
+  const pose = await commands.execute({
+    type: "generation.submit",
+    request: { kind: "pose", assetIds: [source.id] },
+  });
+  const imported = pose.nodeIds![0];
+  camera.extrinsics.position = [3, 1.5, 0];
+  const pair = (prompt?: string, nodeIds?: string[]) =>
+    commands.execute({
+      type: "generation.submit",
+      request: {
+        kind: "view.pair",
+        camera,
+        frameSlug: "new-shot",
+        prompt,
+        nodeIds,
+      },
+    });
+  const first = await pair("Quiet room");
+  const before = await store.loadJob(first.jobIds![0]);
+  expect(before.input).toMatchObject({ nodeIds: ["source-capture"] });
+  poseGate.resolve();
+  expect((await done(store, pose.jobId!)).status).toBe("succeeded");
+  await captionStarted.promise;
+  await expect(pair(undefined, [imported])).rejects.toThrow(
+    "completed Atlas image caption",
+  );
+  atlasGate.resolve();
+  await Promise.all(first.jobIds!.map((id) => done(store, id)));
+  expect(requests.map((request) => request.contextFrames.length)).toEqual([
+    1, 1,
+  ]);
+  expect((await store.loadJob(before.id)).contextSnapshot).toEqual(
+    before.contextSnapshot,
+  );
+
+  const kept = await commands.execute(
+    {
+      type: "atlas.review",
+      id: before.id,
+      decision: { kind: "keep", jobId: before.id },
+    },
+    { interactive: true },
+  );
+  const captionId = frameReferenceCaption(store.current, imported)!.id;
+  expect(frameReferenceCaption(store.current, kept.nodeIds![0])?.id).toBe(
+    captionId,
+  );
+  const interim = await pair();
+  await Promise.all(interim.jobIds!.map((id) => done(store, id)));
+  expect(store.current.jobs[interim.jobId!].compositionJobId).toBeUndefined();
+  expect(
+    requests.slice(2).map((request) => request.contextFrames.length),
+  ).toEqual([1, 1]);
+  await commands.execute(
+    {
+      type: "atlas.review",
+      id: interim.jobId!,
+      decision: { kind: "discard" },
+    },
+    { interactive: true },
+  );
+
+  captionGate.resolve();
+  expect((await done(store, captionId)).referenceCaption).toBeTruthy();
+  const next = await pair();
+  const nextJobs = await Promise.all(next.jobIds!.map((id) => done(store, id)));
+  expect(nextJobs.map((job) => job.status)).toEqual(["succeeded", "succeeded"]);
+  expect(nextJobs[0].input).toMatchObject({
+    nodeIds: expect.arrayContaining([
+      "source-capture",
+      imported,
+      kept.nodeIds![0],
+    ]),
+  });
+  expect(
+    requests.slice(4).map((request) => request.contextFrames.length),
+  ).toEqual([3, 3]);
+  expect(nextJobs[0].compositionJobId).toBeDefined();
+  expect(
+    compositions.filter((body) =>
+      body.frames.some((frame) => "imageAsset" in frame),
+    ),
+  ).toHaveLength(2);
+  expect(compositions.at(-1)?.frames).toEqual([
+    { caption: initialCaption.referenceCaption! },
+    { caption: store.current.jobs[captionId].referenceCaption! },
+  ]);
+  await commands.execute(
+    {
+      type: "atlas.review",
+      id: next.jobId!,
+      decision: { kind: "discard" },
+    },
+    { interactive: true },
+  );
+  const reuse = await pair();
+  await Promise.all(reuse.jobIds!.map((id) => done(store, id)));
+  expect(store.current.jobs[reuse.jobId!].compositionJobId).toBeUndefined();
+});
+
+test("Atlas checkpoint and restart preserve inputs and prevent late views from reappearing", async () => {
+  const gate = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  let hold = false;
+  const { store, commands, camera } = await generatedSceneFixture(true, {
+    beforeAtlas: () => {
+      if (!hold) return Promise.resolve();
+      started.resolve();
+      return gate.promise;
+    },
+  });
+  cleanups.push(async () => gate.resolve());
+  const { captureOrigin, spatialContextFrames } =
+    await import("../../../core/captures");
+  camera.extrinsics.position = [3, 1.5, 0];
+  const render = () =>
+    commands.execute({
+      type: "generation.submit",
+      request: { kind: "view", camera },
+    });
+  const frameFor = (job: Awaited<ReturnType<typeof done>>) =>
+    spatialContextFrames(store.current).find(
+      (node) => node.assetId === job.frameAssetIds?.[0],
+    )!;
+  const kept = frameFor(await done(store, (await render()).jobId!));
+  expect(captureOrigin(store.current, kept.id)).toBe("generated");
+  await commands.execute({ type: "context.checkpoint" });
+  expect(store.current.nodes[kept.id].contextFrozen).toBe(true);
+  const removed = frameFor(await done(store, (await render()).jobId!));
+  await commands.execute({
+    type: "nodes.put",
+    nodes: [
+      {
+        id: "authored",
+        name: "Authored group",
+        kind: "group",
+        parentId: removed.id,
+        visible: true,
+        transform: {
+          position: [2, 0, 0],
+          quaternion: [0, 0, 0, 1],
+          scale: [1, 1, 1],
+        },
+      },
+    ],
+  });
+  const { worldMatrix } = await import("../../../core/cameras");
+  const before = worldMatrix(store.current.nodes.authored, store.current.nodes);
+  hold = true;
+  const pending = await render();
+  await started.promise;
+  await commands.execute({ type: "context.reset" });
+  expect(spatialContextFrames(store.current).map(({ id }) => id)).toEqual([
+    "source-capture",
+    kept.id,
+  ]);
+  expect(store.current.assets[removed.assetId!]).toBeDefined();
+  expect(store.current.nodes.authored.parentId).toBe(null);
+  expect(
+    worldMatrix(store.current.nodes.authored, store.current.nodes),
+  ).toEqual(before);
+
+  gate.resolve();
+  const late = await done(store, pending.jobId!);
+  expect(late.status).toBe("succeeded");
+  expect(frameFor(late)).toBeUndefined();
+  await commands.execute({ type: "history.undo" });
+  expect(store.current.nodes[removed.id]).toBeDefined();
+  expect(store.current.nodes.authored.parentId).toBe(removed.id);
+});
+
+test("Atlas composes once alongside camera placement, reuses the shot prompt, and caches captions by image bytes", async () => {
+  const gate = Promise.withResolvers<void>();
+  const { store, commands, camera, requests, compositions } =
+    await generatedSceneFixture(true, { beforeCompose: () => gate.promise });
+  cleanups.push(async () => gate.resolve());
+  const submit = (x: number, prompt?: string) =>
+    commands.execute({
+      type: "generation.submit",
+      request: {
+        kind: "view.pair",
+        camera: {
+          ...camera,
+          extrinsics: { ...camera.extrinsics, position: [x, 1.5, 0] },
+        },
+        frameSlug: "garden-courtyard",
+        requestText: prompt ?? "Move left",
+        prompt,
+      },
+    });
+  const keep = async (jobIds: string[]) => {
+    const pair = await Promise.all(jobIds.map((id) => done(store, id)));
+    expect(pair.map((job) => job.status)).toEqual(["succeeded", "succeeded"]);
+    await commands.execute(
+      {
+        type: "atlas.review",
+        id: jobIds[0],
+        decision: { kind: "keep", jobId: jobIds[0] },
+      },
+      { interactive: true },
+    );
+  };
+  const first = (await submit(2)).jobIds!;
+  const placement = store.current.atlasRound!.placement!;
+  expect(store.current.nodes[placement.nodeId].transform.position).toEqual([
+    2, 1.5, 0,
+  ]);
+  expect(requests).toHaveLength(0);
+  expect(store.current.jobs[first[0]].compositionJobId).toBe(
+    store.current.jobs[first[1]].compositionJobId,
+  );
+  gate.resolve();
+  await keep(first);
+  const firstPrompt = '{"scene":"From the reference"}';
+  expect(compositions).toHaveLength(1);
+  expect(compositions[0].frames).toEqual([{ imageAsset: expect.any(Object) }]);
+  const firstKept = store.current.atlasRound!.decision!;
+  if (firstKept.kind !== "keep") throw new Error("Expected the kept Frame");
+  expect(store.current.settings.enhancedCaption?.text).toBe(firstPrompt);
+  expect(requests.map((body) => body.prompt)).toEqual([
+    firstPrompt,
+    firstPrompt,
+  ]);
+
+  const stagedCamera = {
+    ...camera,
+    extrinsics: {
+      ...camera.extrinsics,
+      position: [3, 1.5, 0] as [number, number, number],
+    },
+  };
+  await commands.execute({
+    type: "workspace.update",
+    settings: { atlasDraft: { camera: stagedCamera } },
+  });
+  const second = (
+    await commands.execute({
+      type: "generation.submit",
+      request: {
+        kind: "view.pair",
+        frameSlug: "garden-courtyard",
+        requestText: "Move left",
+      },
+    })
+  ).jobIds!;
+  expect(store.current.settings.atlasDraft).toBeNull();
+  await keep(second);
+  expect(compositions).toHaveLength(1);
+  expect(requests.slice(2).map((body) => body.prompt)).toEqual([
+    firstPrompt,
+    firstPrompt,
+  ]);
+  expect(store.current.atlasRound?.placement?.nodeId).toBe(placement.nodeId);
+  expect(store.current.atlasRound?.placement?.from.extrinsics.position).toEqual(
+    camera.extrinsics.position,
+  );
+
+  await commands.execute({
+    type: "nodes.patch",
+    id: firstKept.frameId,
+    patch: { contextFrozen: true },
+  });
+  await commands.execute({
+    type: "nodes.move",
+    ids: [firstKept.frameId],
+    parentId: null,
+    beforeId: "source-capture",
+  });
+  const direction = "Show the greenhouse at dusk";
+  await keep((await submit(4, direction)).jobIds!);
+  expect(compositions).toHaveLength(2);
+  expect(compositions[1].prompt).toBe(direction);
+  expect(compositions[1].frames).toEqual([
+    { imageAsset: expect.any(Object) },
+    { caption: '{"image":"A detailed caption"}' },
+  ]);
+  expect(requests.slice(4).map((body) => body.prompt)).toEqual([
+    `{"scene":${JSON.stringify(direction)}}`,
+    `{"scene":${JSON.stringify(direction)}}`,
+  ]);
+  expect(requests.every((body) => body.enhancePrompt === false)).toBe(true);
 });
 
 test("enhanced captions are cached, reused, cleared, and invalidated by prompt edits", async () => {

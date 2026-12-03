@@ -5,6 +5,7 @@ import {
 } from "../../../core/reference-comparison";
 import { ViewportFeed } from "./ViewportFeed";
 import { AgentCursors } from "./AgentCursors";
+import { AtlasViewfinder } from "./AtlasViewfinder";
 import type { Activity } from "../../../core/activity";
 import {
   AgentPresence,
@@ -28,10 +29,9 @@ import {
   viewfinderCamera,
 } from "../lib/viewport-projection";
 import { GizmoOptions } from "./GizmoOptions";
-import { ToolbarPopover } from "./ui";
 import { FrameLabel, FrameEdit, positionFrameLabels } from "./FrameLabels";
 import { activeJobs, frameSlugs, frameTasks } from "../../../core/frame-work";
-import { cameraNode } from "../../../core/captures";
+import { cameraNode, frameCaptionProgress } from "../../../core/captures";
 import {
   useImageToWorldClient,
   useWorkspaceData,
@@ -42,17 +42,21 @@ import {
   sceneCamera,
   selectedPath,
   spatialContextFieldOfView,
+  spatialContextFrames,
 } from "../../../core/captures";
 import { collectionDragPayload, endCollectionDrag } from "../lib/drag";
 import { SceneRenderer } from "../lib/scene-renderer";
+import {
+  AtlasCameraTrail,
+  atlasCameraTravelMs,
+} from "../lib/atlas-camera-trail";
+import { AtlasMove } from "../lib/atlas-move";
 import type { WebGPURenderer } from "three/webgpu";
 import {
   Crosshair,
   FrameCorners,
-  Gear,
   VideoCamera,
   ListBullets,
-  ImageSquare,
   SlidersHorizontal,
 } from "@phosphor-icons/react";
 import {
@@ -101,7 +105,7 @@ import {
   type PivotPlacement,
   type GizmoSpace,
 } from "../../../core/gizmo";
-import { transformNodes } from "../../../core/cameras";
+import { transformNodes, worldMatrix } from "../../../core/cameras";
 import {
   assetUrl,
   type Camera,
@@ -127,6 +131,7 @@ type Runtime = {
   renderer: WebGPURenderer;
   camera: PerspectiveCamera;
   cameraTransition: CameraTransition;
+  atlasMove: AtlasMove;
   fly: FlyControls;
   transform: CombinedTransformControls;
   surface: SceneRenderer;
@@ -251,6 +256,7 @@ export function Viewport({
 }: ViewportProps) {
   const {
     store: clientStore,
+    getWorkspace,
     setViewportFeed,
     command,
     upload,
@@ -258,12 +264,16 @@ export function Viewport({
     setHoveredNode,
   } = useImageToWorldClient();
   const hoveredNodeId = useClientState((state) => state.hoveredNodeId);
+  const requireCaptions = useClientState(
+    (state) => state.status?.atlasCaptionsRequired ?? false,
+  );
   const source = useWorkspaceData(
     [
       "revision",
       "nodes",
       "assets",
       "jobs",
+      "atlasRound",
       "selection",
       "primaryId",
       "imageDrafts",
@@ -288,6 +298,7 @@ export function Viewport({
       "editor2d",
       "seed",
       "enhancePrompt",
+      "atlasDraft",
     ],
   );
   const workspace = useMemo(
@@ -311,6 +322,52 @@ export function Viewport({
   const goToActivity = useRef<(activity: Activity) => boolean>(() => false);
   const following = useClientState((s) => !!s.followAgentEdits);
   const labelsRef = useRef<HTMLDivElement>(null);
+  const atlasTrailRef = useRef<HTMLCanvasElement>(null);
+  const [movingAtlasCamera, setMovingAtlasCamera] = useState(false);
+  const confirmAtlasMove = useRef<() => void>(() => {});
+  const cancelAtlasMove = useRef<() => void>(() => {});
+  const latestCameraPlan = useClientState((state) =>
+    state.activity?.findLast((event) => event.operation === "camera.solve"),
+  );
+  const [recentCameraPlan, setRecentCameraPlan] = useState(false);
+  useEffect(() => {
+    const remaining = (latestCameraPlan?.at ?? 0) + 1500 - Date.now();
+    const recent = remaining > 0 && latestCameraPlan?.phase !== "failed";
+    setRecentCameraPlan(recent);
+    if (!recent) return;
+    const timer = setTimeout(() => setRecentCameraPlan(false), remaining);
+    return () => clearTimeout(timer);
+  }, [latestCameraPlan]);
+  const round = workspace.atlasRound;
+  const generatingAtlas =
+    !!round?.placement &&
+    !round.decision &&
+    round.jobIds.some((id) =>
+      ["queued", "running"].includes(workspace.jobs[id]?.status),
+    );
+  const atlasRenderComplete =
+    round?.jobIds.every((id) => workspace.jobs[id]?.status === "succeeded") ??
+    false;
+  const showAtlasGhost =
+    round?.placement &&
+    workspace.nodes[round.placement.nodeId] &&
+    round.decision?.kind !== "discard" &&
+    (generatingAtlas || atlasRenderComplete);
+  const settleAtlasGhost = useRef(atlasRenderComplete);
+  settleAtlasGhost.current = atlasRenderComplete;
+  const generatingRoundId = generatingAtlas ? round?.id : undefined;
+  const [arrivedRoundId, setArrivedRoundId] = useState<string>();
+  useEffect(() => {
+    if (!generatingRoundId) return;
+    const timer = setTimeout(
+      () => setArrivedRoundId(generatingRoundId),
+      atlasCameraTravelMs,
+    );
+    return () => clearTimeout(timer);
+  }, [generatingRoundId]);
+  const placingAtlasCamera =
+    recentCameraPlan ||
+    (!!generatingRoundId && generatingRoundId !== arrivedRoundId);
   const slugs = useMemo(() => frameSlugs(workspace.nodes), [workspace.nodes]);
   const hostRef = useRef<HTMLDivElement>(null);
   const runtimeRef = useRef<Runtime | undefined>(undefined);
@@ -327,17 +384,26 @@ export function Viewport({
   const [captureTick, setCaptureTick] = useState(0);
   const [playReady, setPlayReady] = useState(false);
   const [syncTick, setSyncTick] = useState(0);
-  const [showInput, setShowInput] = useState(true);
-  const [inputOpacity, setInputOpacity] = useState(75);
+  const [inputOpacityPreview, setInputOpacityPreview] = useState<number>();
   const viewingId = workspace.settings.viewingCameraId;
+  const frameState = (node: Workspace["nodes"][string]) => {
+    const caption = frameCaptionProgress(workspace, node.id, requireCaptions);
+    return {
+      error: caption?.error,
+      tasks: [
+        ...frameTasks(node, workspace.jobs),
+        ...(caption ? [caption.label] : []),
+      ],
+    };
+  };
   const compared = useMemo(
     () =>
       previewCamera ? undefined : referenceComparison(workspace, viewingId),
     [workspace.assets, workspace.nodes, viewingId, previewCamera],
   );
   useEffect(() => {
-    setShowInput(true);
-  }, [viewingId]);
+    if (runtimeRef.current?.atlasMove.active) cancelAtlasMove.current();
+  }, [viewingId, playing, previewCamera]);
   const [pivotPlacement, setPivotPlacement] =
     useState<PivotPlacement>("center");
   const [gizmoSpace, setGizmoSpace] = useState<GizmoSpace>("world");
@@ -398,6 +464,7 @@ export function Viewport({
       }
       const runtime = runtimeRef.current;
       if (runtime?.dragging || runtime?.capturing) return;
+      if (runtime?.atlasMove.active) return;
       if (event.key === "Escape") {
         runtime?.fly.stop();
         onPreviewCamera(null);
@@ -475,6 +542,7 @@ export function Viewport({
     if (!host) return;
 
     const scene = new Scene();
+    const atlasTrail = new AtlasCameraTrail();
     const surface = new SceneRenderer(false, (detail) =>
       errorRef.current(detail),
     );
@@ -537,6 +605,7 @@ export function Viewport({
       () =>
         !runtime.dragging &&
         !runtime.capturing &&
+        !runtime.atlasMove.active &&
         (runtime.play ? !!runtime.play.session : !previewCameraRef.current),
       () => {
         if (!runtime.play) persistCamera();
@@ -546,11 +615,20 @@ export function Viewport({
       },
       host,
     );
+    const cameraTransition = new CameraTransition(camera);
+    const atlasMove = new AtlasMove(
+      renderer.domElement,
+      camera,
+      scene,
+      cameraTransition,
+      (ray) => graph.walkableSurface(ray),
+    );
     const runtime: Runtime = {
       scene,
       renderer,
       camera,
-      cameraTransition: new CameraTransition(camera),
+      cameraTransition,
+      atlasMove,
       fly,
       transform,
       surface,
@@ -686,6 +764,11 @@ export function Viewport({
     };
     const onPointerMove = (event: PointerEvent) => {
       if (runtime.play) return;
+      if (atlasMove.active) {
+        clearHover();
+        atlasMove.look(event);
+        return;
+      }
       if (event.buttons || runtime.dragging || runtime.capturing) {
         clearHover();
         return;
@@ -702,10 +785,15 @@ export function Viewport({
     let pointerDown: Vector2 | undefined;
     const onPointerDown = (event: PointerEvent) => {
       renderer.domElement.focus({ preventScroll: true });
-      if (runtime.play) return;
+      if (runtime.play || atlasMove.active) return;
       pointerDown = new Vector2(event.clientX, event.clientY);
     };
     const onPointerUp = (event: PointerEvent) => {
+      if (atlasMove.active) {
+        if (event.button === 0)
+          atlasMove.walk(performance.now(), motion.matches);
+        return;
+      }
       if (
         runtime.play ||
         !pointerDown ||
@@ -737,7 +825,13 @@ export function Viewport({
     renderer.domElement.addEventListener("pointerdown", onPointerDown);
     renderer.domElement.addEventListener("pointerup", onPointerUp);
     const onDoubleClick = (event: MouseEvent) => {
-      if (runtime.play || runtime.dragging || runtime.capturing) return;
+      if (
+        runtime.play ||
+        atlasMove.active ||
+        runtime.dragging ||
+        runtime.capturing
+      )
+        return;
       const rect = renderer.domElement.getBoundingClientRect();
       const pointer = new Vector2(
         ((event.clientX - rect.left) / rect.width) * 2 - 1,
@@ -815,7 +909,10 @@ export function Viewport({
       const state = workspaceRef.current;
       setViewportSize({ width, height });
       const calibrated =
-        runtime.play || runtime.fly.moving || runtime.persistingCamera
+        runtime.play ||
+        atlasMove.active ||
+        runtime.fly.moving ||
+        runtime.persistingCamera
           ? readViewportCamera(runtime, state)
           : (previewCameraRef.current ??
             (state.settings.viewingCameraId
@@ -851,6 +948,7 @@ export function Viewport({
         !runtime.play &&
         !runtime.capturing &&
         !runtime.dragging &&
+        !atlasMove.active &&
         !runtime.transformPointer &&
         !runtime.fly.active &&
         !runtime.persistingCamera &&
@@ -919,6 +1017,19 @@ export function Viewport({
         transform.update();
       }
       graph.update();
+      atlasMove.update(now);
+      const placement = workspaceRef.current.atlasRound?.placement;
+      const trailCanvas = atlasTrailRef.current;
+      if (trailCanvas && placement && !runtime.play) {
+        camera.updateMatrixWorld();
+        atlasTrail.draw(
+          trailCanvas,
+          placement,
+          camera,
+          now,
+          motion.matches || settleAtlasGhost.current,
+        );
+      }
       if (labelsRef.current)
         positionFrameLabels(labelsRef.current, graph, camera);
       if (cursorLayer.current && !runtime.play)
@@ -979,6 +1090,7 @@ export function Viewport({
       renderer.domElement.removeEventListener("pointerup", onPointerUp);
       renderer.domElement.removeEventListener("dblclick", onDoubleClick);
       runtime.fly.dispose();
+      atlasMove.dispose();
       transform.detach();
       transform.dispose();
       transform.getHelper().removeFromParent();
@@ -1023,6 +1135,7 @@ export function Viewport({
     runtime.camera.far = workspace.settings.viewportOptions.far;
     if (!workspace.settings.viewingCameraId)
       runtime.releasedCameraId = undefined;
+    if (runtime.atlasMove.active) return;
 
     if (runtime.fly.active || runtime.persistingCamera) {
       runtime.pendingSync = true;
@@ -1215,6 +1328,8 @@ export function Viewport({
             applyCalibratedProjection(captureCamera, captureInput.camera);
           }
           const gridVisible = runtime.grid.visible;
+          const moveMarkerVisible = runtime.atlasMove.marker.visible;
+          runtime.atlasMove.marker.visible = false;
           const transformHelper = runtime.transform.getHelper();
           const transformVisible = transformHelper.visible;
           const transformParent = transformHelper.parent;
@@ -1252,6 +1367,8 @@ export function Viewport({
             runtime.capturing = false;
             if (runtimeRef.current === runtime) {
               runtime.grid.visible = gridVisible;
+              runtime.atlasMove.marker.visible =
+                moveMarkerVisible && runtime.atlasMove.active;
               transformHelper.visible = transformVisible;
               transformParent?.add(transformHelper);
               restoreHelpers();
@@ -1390,6 +1507,47 @@ export function Viewport({
       ? readViewportCamera(runtime, current)
       : current.settings.viewportCamera;
   };
+  const startAtlasMove = () => {
+    const runtime = runtimeRef.current;
+    if (!runtime || runtime.capturing || runtime.dragging || previewCamera)
+      return;
+    runtime.fly.stop();
+    runtime.cameraTransition.finish();
+    runtime.transform.detach();
+    const current = workspaceRef.current;
+    const frame =
+      (compared && current.nodes[compared.frameId]) ||
+      spatialContextFrames(current)[0];
+    runtime.atlasMove.start(
+      frame ? worldMatrix(frame, current.nodes).elements[13] : 0,
+    );
+    setMovingAtlasCamera(true);
+  };
+  cancelAtlasMove.current = () => {
+    const runtime = runtimeRef.current;
+    if (!runtime?.atlasMove.active) return;
+    runtime.atlasMove.stop();
+    runtime.cameraTransition.cancel();
+    runtime.lastCamera = "";
+    setMovingAtlasCamera(false);
+    setSyncTick((value) => value + 1);
+  };
+  confirmAtlasMove.current = () => {
+    const runtime = runtimeRef.current;
+    if (!runtime?.atlasMove.active) return;
+    runtime.cameraTransition.finish();
+    const camera = placementCamera();
+    runtime.atlasMove.stop();
+    setMovingAtlasCamera(false);
+    void commandRef
+      .current({
+        type: "workspace.update",
+        settings: { atlasDraft: { camera } },
+      })
+      .then(() => commandRef.current({ type: "camera.release", camera }))
+      .catch((error) => errorRef.current(message(error)))
+      .finally(() => setSyncTick((value) => value + 1));
+  };
   const drop = async (event: DragEvent) => {
     event.preventDefault();
     setDraggingFiles(false);
@@ -1447,8 +1605,28 @@ export function Viewport({
     }
   };
   const display = workspace.settings.display;
+  const inputOpacity = inputOpacityPreview ?? display.inputOpacity;
+  const previewInputOpacity = (opacity: number) => {
+    const currentDisplay = getWorkspace().settings.display;
+    setInputOpacityPreview(
+      opacity === currentDisplay.inputOpacity ? undefined : opacity,
+    );
+    runtimeRef.current?.graph.setDisplay({
+      ...currentDisplay,
+      inputOpacity: opacity,
+    });
+  };
+  const commitInputOpacity = (opacity: number) => {
+    void updateDisplay({ inputOpacity: opacity }).finally(() => {
+      setInputOpacityPreview((preview) =>
+        preview === opacity ? undefined : preview,
+      );
+      runtimeRef.current?.graph.setDisplay(getWorkspace().settings.display);
+    });
+  };
+
   const updateDisplay = (patch: Partial<typeof display>) =>
-    void commandRef
+    commandRef
       .current({
         type: "workspace.update",
         settings: { display: patch },
@@ -1504,6 +1682,25 @@ export function Viewport({
       {...paneHandlers}
       ref={(value) => {
         assignRef(paneRef, value);
+      }}
+      onKeyDownCapture={(event) => {
+        const runtime = runtimeRef.current;
+        if (
+          !runtime?.atlasMove.active ||
+          event.target !== runtime.renderer.domElement
+        )
+          return;
+        if (event.key === "Enter") {
+          event.preventDefault();
+          event.stopPropagation();
+          confirmAtlasMove.current();
+        } else if (event.key === "Escape") {
+          event.stopPropagation();
+          if (!document.pointerLockElement) {
+            event.preventDefault();
+            cancelAtlasMove.current();
+          }
+        }
       }}
       onDragOver={(event) => {
         if (playing) return;
@@ -1618,78 +1815,6 @@ export function Viewport({
             </IconButton>
           </Tooltip>
           <Popover.Root>
-            <Tooltip delayDuration={0} content="Image display">
-              <Popover.Trigger>
-                <IconButton
-                  size="1"
-                  variant="surface"
-                  color="gray"
-                  aria-label="Image display"
-                >
-                  <ImageSquare />
-                </IconButton>
-              </Popover.Trigger>
-            </Tooltip>
-            <Popover.Content size="1" width="220px">
-              <Flex direction="column" gap="3">
-                <Flex justify="between" align="center">
-                  <Text size="1">RGB planes</Text>
-                  <Tooltip delayDuration={0} content="RGB planes">
-                    <Switch
-                      size="1"
-                      aria-label="RGB planes"
-                      checked={display.showImages}
-                      onCheckedChange={(showImages) =>
-                        updateDisplay({ showImages })
-                      }
-                    />
-                  </Tooltip>
-                </Flex>
-                <Flex direction="column" gap="1">
-                  <Text size="1" color="gray">
-                    Opacity {Math.round(display.imageOpacity * 100)}%
-                  </Text>
-                  <DisplaySlider
-                    label="Image opacity"
-                    value={display.imageOpacity}
-                    min={0}
-                    max={1}
-                    step={0.01}
-                    onPreview={(imageOpacity) =>
-                      runtimeRef.current?.graph.setDisplay({
-                        ...display,
-                        imageOpacity,
-                      })
-                    }
-                    onCommit={(imageOpacity) => updateDisplay({ imageOpacity })}
-                  />
-                </Flex>
-                <Flex direction="column" gap="1">
-                  <Text size="1" color="gray">
-                    Frustum depth {display.imageDistance.toFixed(2)}
-                  </Text>
-                  <DisplaySlider
-                    label="Frustum and image depth"
-                    value={display.imageDistance}
-                    min={0.1}
-                    max={10}
-                    step={0.05}
-                    onPreview={(imageDistance) =>
-                      runtimeRef.current?.graph.setDisplay({
-                        ...display,
-                        imageDistance,
-                      })
-                    }
-                    onCommit={(imageDistance) =>
-                      updateDisplay({ imageDistance })
-                    }
-                  />
-                </Flex>
-              </Flex>
-            </Popover.Content>
-          </Popover.Root>
-
-          <Popover.Root>
             <Tooltip delayDuration={0} content="Scene display">
               <Popover.Trigger>
                 <IconButton
@@ -1750,6 +1875,57 @@ export function Viewport({
                     onCommit={(pointSize) => updateSetting({ pointSize })}
                   />
                 </Flex>
+                {compared && (
+                  <Flex direction="column" gap="2">
+                    <div className="view-frame-actions">
+                      <FrameLabel
+                        slug={slugs.get(compared.frameId)!}
+                        {...frameState(workspace.nodes[compared.frameId])}
+                        selected={workspace.selection.includes(
+                          compared.frameId,
+                        )}
+                        onSelect={() =>
+                          void commandRef
+                            .current({
+                              type: "selection.set",
+                              ids: [compared.frameId],
+                            })
+                            .catch((e) => errorRef.current(message(e)))
+                        }
+                      />
+                      <FrameEdit
+                        key={compared.imageId + compared.asset.id}
+                        frameId={compared.frameId}
+                        asset={compared.asset}
+                      />
+                    </div>
+                  </Flex>
+                )}
+                <Flex justify="between" align="center">
+                  <Text size="1">Input image</Text>
+                  <Switch
+                    size="1"
+                    aria-label="Input image"
+                    checked={display.showInput}
+                    onCheckedChange={(showInput) =>
+                      updateDisplay({ showInput })
+                    }
+                  />
+                </Flex>
+                <Flex direction="column" gap="1">
+                  <Text size="1" color="gray">
+                    Input opacity {Math.round(inputOpacity * 100)}%
+                  </Text>
+                  <DisplaySlider
+                    label="Input opacity"
+                    value={display.inputOpacity}
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    onPreview={previewInputOpacity}
+                    onCommit={commitInputOpacity}
+                  />
+                </Flex>
                 <Flex justify="between" align="center">
                   <Text size="1">Standalone cameras</Text>
                   <Tooltip
@@ -1765,6 +1941,27 @@ export function Viewport({
                       }
                     />
                   </Tooltip>
+                </Flex>
+                <Flex direction="column" gap="1">
+                  <Text size="1" color="gray">
+                    Frustum depth {display.imageDistance.toFixed(2)}
+                  </Text>
+                  <DisplaySlider
+                    label="Frustum and image depth"
+                    value={display.imageDistance}
+                    min={0.1}
+                    max={10}
+                    step={0.05}
+                    onPreview={(imageDistance) =>
+                      runtimeRef.current?.graph.setDisplay({
+                        ...display,
+                        imageDistance,
+                      })
+                    }
+                    onCommit={(imageDistance) =>
+                      updateDisplay({ imageDistance })
+                    }
+                  />
                 </Flex>
                 <Flex justify="between" align="center">
                   <Text size="1">Frame thumbnails</Text>
@@ -1814,68 +2011,26 @@ export function Viewport({
       {!playing && showFeed && (
         <ViewportFeed go={(event) => goToActivity.current(event)} />
       )}
-      {!playing && compared && (
-        <div className="view-frame-actions floating-toolbar">
-          <FrameLabel
-            slug={slugs.get(compared.frameId)!}
-            tasks={frameTasks(
-              workspace.nodes[compared.frameId],
-              workspace.jobs,
-            )}
-            selected={workspace.selection.includes(compared.frameId)}
-            onSelect={() =>
-              void commandRef
-                .current({ type: "selection.set", ids: [compared.frameId] })
-                .catch((e) => errorRef.current(message(e)))
-            }
+      {!playing && (
+        <div className="viewport-action-stack">
+          <AtlasViewfinder
+            frameSlug={compared ? slugs.get(compared.frameId) : undefined}
+            moving={movingAtlasCamera}
+            placing={placingAtlasCamera}
+            onMove={startAtlasMove}
+            onConfirm={() => confirmAtlasMove.current()}
+            onCancel={() => cancelAtlasMove.current()}
           />
-          <Button
-            size="1"
-            color="gray"
-            variant="surface"
-            aria-label="Input"
-            aria-pressed={showInput}
-            onClick={() => setShowInput(!showInput)}
-          >
-            <ImageSquare aria-hidden="true" />
-            <span className="toolbar-label">Input</span>
-          </Button>
-          <FrameEdit
-            key={compared.imageId + compared.asset.id}
-            frameId={compared.frameId}
-            asset={compared.asset}
-          />
-          <ToolbarPopover
-            label="Reference image settings"
-            icon={<Gear />}
-            width={200}
-            side="top"
-          >
-            <label className="settings-popover">
-              <Flex as="span" justify="between" align="center">
-                <Text size="1">Input opacity</Text>
-                <Text size="1" color="gray">
-                  {inputOpacity}%
-                </Text>
-              </Flex>
-              <input
-                className="frame-input-opacity"
-                type="range"
-                aria-label="Input opacity"
-                aria-valuetext={`${inputOpacity}%`}
-                min={0}
-                max={100}
-                step={1}
-                value={inputOpacity}
-                onChange={(event) =>
-                  setInputOpacity(event.currentTarget.valueAsNumber)
-                }
-              />
-            </label>
-          </ToolbarPopover>
         </div>
       )}
       <div ref={hostRef} className="viewport-canvas">
+        {!playing && showAtlasGhost && (
+          <canvas
+            className="atlas-camera-trail"
+            aria-hidden="true"
+            ref={atlasTrailRef}
+          />
+        )}
         {!playing && (
           <AgentCursors layer={cursorLayer} anchors={cursorAnchors} />
         )}
@@ -1896,7 +2051,7 @@ export function Viewport({
                 >
                   <FrameLabel
                     slug={slug}
-                    tasks={frameTasks(node, workspace.jobs)}
+                    {...frameState(node)}
                     selected={workspace.selection.includes(id)}
                     onSelect={() =>
                       void commandRef
@@ -1919,27 +2074,31 @@ export function Viewport({
               : "Preparing physics…"}
           </div>
         )}
-        {!playing && compared && showInput && referenceScale && (
-          <div
-            className="viewport-reference-image"
-            style={{
-              opacity: inputOpacity / 100,
-              left: frame.left,
-              top: frame.top,
-              width: frame.width,
-              height: frame.height,
-            }}
-          >
-            <img
-              src={assetUrl(compared.asset)}
-              alt={`Reference: ${compared.asset.name}`}
+        {!playing &&
+          !movingAtlasCamera &&
+          compared &&
+          display.showInput &&
+          referenceScale && (
+            <div
+              className="viewport-reference-image"
               style={{
-                width: compared.projection.width * referenceScale,
-                height: compared.projection.height * referenceScale,
+                opacity: inputOpacity,
+                left: frame.left,
+                top: frame.top,
+                width: frame.width,
+                height: frame.height,
               }}
-            />
-          </div>
-        )}
+            >
+              <img
+                src={assetUrl(compared.asset)}
+                alt={`Reference: ${compared.asset.name}`}
+                style={{
+                  width: compared.projection.width * referenceScale,
+                  height: compared.projection.height * referenceScale,
+                }}
+              />
+            </div>
+          )}
         {!playing && passepartout && (
           <div
             className="viewport-passepartout"

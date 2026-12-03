@@ -12,6 +12,7 @@ import { createFalClient } from "@fal-ai/client";
 import {
   assetRef,
   createClient,
+  type AtlasComposePromptRequest,
   type AtlasGenerateRequest,
   type Images2PosedRGBDPerImageResult,
   type Images2PosedRGBDRequest,
@@ -29,7 +30,7 @@ import {
   type Workspace,
 } from "../../../core/schema";
 import type { WorkspaceStore } from "./store";
-import { environmentValue } from "./environment";
+import { environmentValue, worldLabsBaseUrl } from "./environment";
 
 export function worldLabs() {
   const apiKey = environmentValue("WLT_API_KEY")?.trim();
@@ -39,7 +40,8 @@ export function worldLabs() {
     );
   return createClient({
     apiKey,
-    baseUrl: environmentValue("WLT_API_BASE_URL") || undefined,
+    // Task paths in the SDK already include the Developer API prefix.
+    baseUrl: worldLabsBaseUrl(),
   });
 }
 
@@ -50,6 +52,51 @@ function required(name: string) {
   if (!value)
     throw new Error(`Add ${name} in Settings → Environment variables`);
   return value;
+}
+
+export async function buildAtlasComposition(
+  store: WorkspaceStore,
+  job: Job,
+  client: ReturnType<typeof worldLabs>,
+  signal: AbortSignal,
+) {
+  const input = job.input;
+  if (input.kind !== "atlasCompose" && input.kind !== "atlasCaption")
+    throw new Error("Expected a caption job");
+  const assetIds =
+    input.kind === "atlasCaption" ? [input.assetId] : input.assetIds;
+  const frames: AtlasComposePromptRequest["frames"] = [];
+  const frameHashes: string[] = [];
+  const seen = new Set<string>();
+  for (const id of assetIds) {
+    const hash = job.pinnedAssets?.[id]?.hash;
+    if (!hash) throw new Error("Atlas caption reference was not pinned");
+    if (seen.has(hash)) continue;
+    seen.add(hash);
+    frameHashes.push(hash);
+    const cached = await store.readReferenceCaption(hash);
+    if (cached) {
+      frames.push({ caption: cached });
+      continue;
+    }
+    const { file, asset } = await store.assetFile(id);
+    if (asset.kind !== "image")
+      throw new Error("Atlas captioning requires RGB images");
+    frames.push({
+      imageAsset: assetRef(
+        await client.assets.upload(Bun.file(file), {
+          displayName: asset.name,
+          mimeType: asset.mimeType,
+          signal,
+        }),
+      ),
+    });
+  }
+  const body: AtlasComposePromptRequest = {
+    prompt: input.kind === "atlasCompose" ? input.prompt || null : null,
+    frames,
+  };
+  return { body, frameHashes };
 }
 
 export async function buildWorldLabsRequest(

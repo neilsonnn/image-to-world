@@ -32,6 +32,7 @@ import {
   LineBasicMaterial,
   LineSegments,
   Matrix4,
+  Matrix3,
   Mesh,
   MeshBasicMaterial,
   Object3D,
@@ -891,15 +892,15 @@ export class SceneGraph {
   private applyDisplay(entry: Entry, display: DisplaySettings) {
     if (entry.imagePlane) {
       entry.imagePlane.visible =
-        display.showImages && !this.reviewSources.includes(entry.node.id);
+        display.showInput && !this.reviewSources.includes(entry.node.id);
       const material = entry.imagePlane.material as MeshBasicMaterial;
-      const transparent = display.imageOpacity < 1;
+      const transparent = display.inputOpacity < 1;
       if (material.transparent !== transparent) {
         material.transparent = transparent;
         material.needsUpdate = true;
       }
-      material.opacity = display.imageOpacity;
-      material.depthWrite = display.imageOpacity >= 1;
+      material.opacity = display.inputOpacity;
+      material.depthWrite = display.inputOpacity >= 1;
       if (entry.imagePlane.userData.calibratedPlane) {
         const previous = Math.abs(entry.imagePlane.position.z) || 1;
         const ratio = display.imageDistance / previous;
@@ -1099,6 +1100,32 @@ export class SceneGraph {
         return entry.getSelectionTarget?.() ?? entry.node.id;
     }
     return undefined;
+  }
+
+  walkableSurface(raycaster: Raycaster) {
+    const meshes: Mesh[] = [];
+    for (const entry of this.entries.values())
+      entry.spatial?.object.traverseVisible((object) => {
+        if (
+          object instanceof Mesh &&
+          !(object instanceof SplatMesh) &&
+          effectivelyVisible(object) &&
+          !object.userData.pickProxy
+        )
+          meshes.push(object);
+      });
+    const matrix = new Matrix3();
+    const normal = new Vector3();
+    return raycaster
+      .intersectObjects(meshes, false)
+      .find(
+        (hit) =>
+          hit.face &&
+          normal
+            .copy(hit.face.normal)
+            .applyNormalMatrix(matrix.getNormalMatrix(hit.object.matrixWorld))
+            .y > 0.6,
+      )?.point;
   }
 
   inspect(nodeIds?: string[]) {

@@ -93,6 +93,8 @@ export const jobNames: Record<JobInput["kind"], string> = {
   pose: "Pose images",
   reconstruct: "Reconstruct depth",
   atlas: "Render view",
+  atlasCompose: "Compose Atlas prompt",
+  atlasCaption: "Caption input image",
   video: "Render video",
   splats: "Reconstruct splats",
   fal: "Run model",
@@ -112,6 +114,7 @@ const commandNames: Partial<Record<Command["type"], string>> = {
   "selection.set": "Change selection",
   "selection.visibility": "Toggle visibility",
   "camera.place": "Place camera",
+  "camera.solve": "Plan camera placement",
   "camera.aim": "Aim camera",
   "camera.view": "View camera",
   "camera.release": "Leave camera view",
@@ -129,6 +132,8 @@ const commandNames: Partial<Record<Command["type"], string>> = {
   "path.update": "Edit camera path",
   "environment.configure": "Configure environment",
   "caption.clear": "Clear enhanced caption",
+  "context.checkpoint": "Checkpoint Atlas views",
+  "context.reset": "Restart from input Frames",
   "frame.work": "Update Frame activity",
   "atlas.review": "Review Atlas views",
   "frames.integrate": "Integrate frames",
@@ -143,7 +148,10 @@ export function operationName(command: Command): string {
       "image.create": jobNames.image,
       "image.edit": jobNames.nano,
       view: jobNames.atlas,
-      "view.pair": "Generate two Atlas views",
+      "view.pair":
+        command.request.kind === "view.pair" && command.request.autoKeep
+          ? "Auto-build Atlas view"
+          : "Generate two Atlas views",
       model: jobNames.fal,
     }[command.request.kind];
   if (command.type === "edit.batch")

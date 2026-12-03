@@ -170,6 +170,62 @@ export function captureFrame(
   };
 }
 
+export function posedImageAsset(
+  workspace: Pick<Workspace, "nodes" | "assets">,
+  id: string,
+): Asset | undefined {
+  try {
+    const { image } = captureNodes(workspace, id);
+    const asset = image.assetId ? workspace.assets[image.assetId] : undefined;
+    if (
+      asset?.kind === "image" &&
+      asset.camera &&
+      !asset.missing &&
+      !asset.trashedAt
+    )
+      return asset;
+  } catch {
+    // Rearranged Frames are validated when requested as RGBD context.
+  }
+}
+
+export function referenceCaptionJobId(hash: string) {
+  return `atlas_caption_${hash}`;
+}
+
+export function referenceCaptionJob(
+  jobs: Workspace["jobs"],
+  asset: Pick<Asset, "contentHash"> | undefined,
+) {
+  return asset?.contentHash
+    ? jobs[referenceCaptionJobId(asset.contentHash)]
+    : undefined;
+}
+
+export function frameReferenceCaption(
+  workspace: Pick<Workspace, "nodes" | "assets" | "jobs">,
+  id: string,
+) {
+  return referenceCaptionJob(workspace.jobs, posedImageAsset(workspace, id));
+}
+
+export function frameCaptionProgress(
+  workspace: Pick<Workspace, "nodes" | "assets" | "jobs">,
+  id: string,
+  required: boolean,
+) {
+  if (!required) return;
+  const asset = posedImageAsset(workspace, id);
+  if (!asset) return;
+  const job = referenceCaptionJob(workspace.jobs, asset);
+  if (job?.status === "succeeded" && job.referenceCaption) return;
+  const error =
+    job?.status === "failed" || job?.status === "cancelled"
+      ? (job.error ?? "Atlas image caption was stopped")
+      : undefined;
+  return { job, error, label: "Captioning image" };
+}
+
 export function captureFrameStatus(
   workspace: Pick<Workspace, "nodes" | "assets">,
   id: string,
@@ -216,11 +272,13 @@ export function orderedCaptures(
 }
 
 export function atlasContextNodes(
-  workspace: Pick<Workspace, "nodes" | "assets"> & {
-    settings: Pick<Workspace["settings"], "atlas">;
-  },
+  workspace: Pick<Workspace, "nodes" | "assets"> &
+    Partial<Pick<Workspace, "jobs">> & {
+      settings: Pick<Workspace["settings"], "atlas">;
+    },
   ids?: string[],
   pathId?: string | null,
+  requireCaptions = false,
 ) {
   const selected =
     ids && new Set(ids.flatMap((id) => captureRoot(workspace, id)?.id ?? []));
@@ -240,12 +298,41 @@ export function atlasContextNodes(
       (settings.soloIds.length && !settings.soloIds.includes(node.id))
     )
       return false;
+    // Pending imports can coexist with an exploratory round. Explicitly
+    // requested Frames still go through validation and report missing depth.
+    if (!selected && node.jobId) {
+      const source = workspace.jobs?.[node.jobId];
+      const job =
+        (source?.childJobId && workspace.jobs?.[source.childJobId]) || source;
+      if (
+        (job?.input.kind === "pose" || job?.input.kind === "image") &&
+        job.status !== "succeeded" &&
+        !captureFrameStatus(workspace, node.id).frame
+      )
+        return false;
+    }
     if (!selected && node.assetId && referenceCandidates.has(node.id)) {
       try {
         const { points } = captureNodes(workspace, node.id);
         if (!points.assetId && !points.geometryAssetId) return false;
       } catch {
         // A broken hierarchy belongs in RGBD validation, where its error is reported.
+      }
+    }
+    if (requireCaptions) {
+      const caption =
+        workspace.jobs &&
+        referenceCaptionJob(
+          workspace.jobs,
+          posedImageAsset(workspace, node.id),
+        );
+      if (caption?.status !== "succeeded" || !caption.referenceCaption) {
+        if (selected)
+          throw new Error(
+            caption?.error ??
+              `${node.name} needs a completed Atlas image caption`,
+          );
+        return false;
       }
     }
     return true;

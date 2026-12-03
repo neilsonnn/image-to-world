@@ -10,7 +10,7 @@ For editor development, use `bun run dev`. Before submitting a code change, run 
 
 ## Compare two Atlas views
 
-Run `status` against the editor URL and check `worldLabsConfigured` before posing or generating. Use `camera solve` to save a translated target camera, then submit `atlas pair --camera shot.json --slug garden-steps`. Name each shot with a distinct two- or three-word slug. The kept Frame uses it automatically. This moves the camera and sends the saved enhanced caption with enhancement off. If there is no cached enhancement yet, it uses the current description. Add `--prompt 'Updated description'` when the user wants to change the scene description. Keeping the result makes that description and its enhancement available to the next round. Add Frame IDs after `pair` to limit context. Pass the user’s wording as `--request-text` to show it above the two previews. The request returns both job IDs. `--wait` waits until the pair is ready for review or has failed.
+Run `status` against the editor URL and check `worldLabsConfigured` before posing or generating. Use `camera solve` to save a translated target camera, then submit `atlas pair --camera shot.json --slug garden-steps`. Name each shot with a distinct two- or three-word slug. The kept Frame uses it automatically. This moves the standalone Atlas placement camera and uses the saved scene prompt for camera-only rounds. The first pair composes one scene prompt for both variants. For this prerelease, configure an Atlas API URL and key that support the ordered caption frames contract. Posed Frames are captioned in the background, and newly ready inputs refresh the scene prompt used for the next pair. Add `--prompt 'Updated description'` when the user wants to see new content, lighting, or style. Keeping the result makes that description and its enhancement available to the next round. Add Frame IDs after `pair` to limit context. Pass the user’s wording as `--request-text` to show it above the two previews. The viewport’s Move, prompt field, and Generate controls share this flow. Use `atlas stage --camera shot.json --prompt 'description'` to edit the same draft from the CLI, then run `atlas pair --slug garden-steps` to submit it. The request returns both job IDs. `--wait` waits until the pair is ready for review or has failed. Use `atlas auto` with the same arguments to move the same placement camera, request one view, and keep it automatically. With Auto build, `--wait` waits for that job to finish.
 
 Use `atlas round --wait --timeout 120` to wait for the human’s choice. On timeout it reports the current phase. When the result includes a keep decision, use its `frameId` to inspect the scene or plan the next view. Only the editor’s **Keep** action places a candidate in the project. A pending round survives reload and restart.
 
@@ -167,7 +167,11 @@ estimates a joint set; its relative camera baseline is retained.
 
 Cameras use XYZW quaternions and camera-to-world poses. `rub` is Three.js right/up/
 backward; `rdf` is accepted and converted. Intrinsics are in pixels. Atlas accepts
-capture IDs or child IDs; `context list` reports currently usable captures.
+capture IDs or child IDs. `context list` reports usable Frames in `activeIds`
+and their cached per-image captions in `captions`. With a beta URL and key
+configured, the editor captions posed images in the background and requires
+a completed caption to use them as Atlas context. `jobs wait <pose-job-id>
+--ready` includes caption readiness. Retry a failed caption with its job ID.
 While viewing a camera, WASD, right-drag, scroll, and pinch leave viewing mode
 and continue from the visible pose and lens. Escape or `camera free` restores
 the previous free view instead. `camera.release` accepts an optional `camera`
@@ -184,8 +188,10 @@ bun run image-to-world context exclude <capture-id>
 bun run image-to-world context include <capture-id>
 bun run image-to-world context solo <capture-id>
 bun run image-to-world context solo
-bun run image-to-world context freeze <capture-id>
-bun run image-to-world context unfreeze <capture-id>
+bun run image-to-world context promote <capture-id>
+bun run image-to-world context demote <capture-id>
+bun run image-to-world context checkpoint
+bun run image-to-world context reset
 bun run image-to-world path create <camera-id> <camera-id> --target-frames 36
 bun run image-to-world context exclude <capture-id> --path <path-id>
 ```
@@ -194,9 +200,12 @@ Hide changes scene visibility. Exclusion changes generation membership. Solo
 narrows context and the viewport; an empty `context solo` clears it. `--path`
 addresses independent context settings on a camera path; omission addresses the
 global context. Context lists imports first, then generated Frames, in scene hierarchy
-order within each group. Freeze promotes a generated Frame into the import group;
-it does not lock transforms, image editing, or generation. Reorder Frames in the
-scene hierarchy to change their order within a group.
+order within each group. Promote keeps a generated Frame as an input. Checkpoint
+promotes all current generated Frames. Reset discards the open comparison and
+removes unpromoted generated Frames in one undoable scene edit. Their files stay
+in the asset library. Imported Frames, promoted Frames and independent scene
+objects stay in place. Reorder Frames in the hierarchy to change their order
+within a group.
 
 All nodes share parent, transform, visibility, and selection. Use `scene put
 --file nodes.json` for exact records or `scene transform <id>...` for common edits.

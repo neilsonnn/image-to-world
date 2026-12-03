@@ -15,8 +15,6 @@ import { generationSchema } from "../core/schema";
 import { sceneCamera } from "../core/captures";
 import { resolveImageModel, type ImageModelFor } from "../core/models";
 import { writeFile } from "node:fs/promises";
-import { aimCamera } from "../core/cameras";
-import { currentCamera } from "../core/generation";
 import { inspectionSchema } from "../core/inspection";
 import { doctor, openProject } from "./launch";
 import { collectionMatches } from "../core/collections";
@@ -24,6 +22,9 @@ import { frameAssets } from "../core/frames";
 import {
   atlasContextNodes,
   captureFrameStatus,
+  frameCaptionProgress,
+  frameReferenceCaption,
+  posedImageAsset,
   frameGuideDisplay,
   spatialContextFrames,
   contextSettings,
@@ -36,6 +37,7 @@ import { imageHistory } from "../core/history";
 import {
   cameraSchema,
   cameraAimSchema,
+  type CommandResult,
   vec3,
   jobInputSchema,
   commandSchema,
@@ -102,10 +104,13 @@ const HELP = `image-to-world controls the same filesystem workspace as the brows
                    [--name 'Camera'] [--file camera.json]  Record your chosen camera, undoably; extend selection (viewport C)
   bun run image-to-world camera view <node-id> | camera free
   bun run image-to-world context guides on|off            Show depth guides for layout or hide them for modeling
-  bun run image-to-world context [list|include|exclude|solo|show|hide|freeze|unfreeze] <capture-id>...
+  bun run image-to-world context [list|include|exclude|solo|show|hide|promote|demote] <capture-id>...
+  bun run image-to-world context [checkpoint|reset]
   bun run image-to-world path create <camera-id>... [--target-frames 36]
   bun run image-to-world pose <asset-id>... [--camera camera.json]
-  bun run image-to-world atlas pair --camera camera.json --slug garden-steps [--request-text '...'] [--prompt '...'] [<frame-id>...] [--seed n] [--wait]
+  bun run image-to-world atlas stage [--camera camera.json] [--prompt '...']
+  bun run image-to-world atlas pair [--camera camera.json] --slug garden-steps [--request-text '...'] [--prompt '...'] [<frame-id>...] [--seed n] [--wait]
+  bun run image-to-world atlas auto [--camera camera.json] --slug garden-steps [--prompt '...'] [--wait]  Generate and keep one Atlas view
   bun run image-to-world atlas round [--wait] [--timeout seconds]  Read the current comparison or wait for the editor's choice
   bun run image-to-world atlas [--depth] [--camera camera.json] [--path path-id] [--prompt '...']
   bun run image-to-world splats [capture-id...] [--path path-id] [--prompt '...'] [--refine]
@@ -299,15 +304,15 @@ export async function run(argv: string[]) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(commandSchema.parse(input)),
       })
-    ).json() as Promise<{
-      jobId?: string;
-      jobIds?: string[];
-      revision: number;
-    }>;
+    ).json() as Promise<CommandResult>;
+  const requireCaptions = async () =>
+    Boolean((await (await request("status")).json()).atlasCaptionsRequired);
   const wait = async (id: string, defaultTimeout = 300) => {
+    const captionsRequired = Boolean(values.ready) && (await requireCaptions());
     const deadline = Date.now() + finite(values.timeout, defaultTimeout) * 1000;
     for (;;) {
-      const job = (await state()).jobs[id];
+      const workspace = await state();
+      const job = workspace.jobs[id];
       if (!job) throw new Error(`Unknown job ${id}`);
       if (job.status === "succeeded") {
         if (values.ready && job.applicationError)
@@ -316,7 +321,32 @@ export async function run(argv: string[]) {
           id = job.childJobId;
           continue;
         }
-        return job;
+        if (!captionsRequired) return job;
+        const ids =
+          job.input.kind === "pose"
+            ? (job.input.nodeIds ?? [])
+            : job.input.kind === "reconstruct"
+              ? spatialContextFrames(workspace)
+                  .filter(({ id }) =>
+                    job.frameAssetIds?.includes(
+                      posedImageAsset(workspace, id)?.id ?? "",
+                    ),
+                  )
+                  .map(({ id }) => id)
+              : [];
+        const pending = ids.flatMap(
+          (nodeId) => frameCaptionProgress(workspace, nodeId, true) ?? [],
+        );
+        if (!pending.length) return job;
+        const failed = pending.find(({ error }) => error);
+        if (failed)
+          throw new Error(
+            `${failed.error}. Run jobs retry ${failed.job?.id} to retry the caption.`,
+          );
+        if (Date.now() >= deadline)
+          throw new Error(
+            `Timed out waiting for Atlas image captions. Resume with jobs wait ${id} --ready`,
+          );
       }
       if (job.status === "failed" || job.status === "cancelled")
         throw new Error(JSON.stringify(job));
@@ -358,7 +388,7 @@ export async function run(argv: string[]) {
     });
     output(
       values.wait
-        ? generation.kind === "view.pair"
+        ? generation.kind === "view.pair" && !generation.autoKeep
           ? await waitRound(result.jobId!, "review")
           : await wait(result.jobId!)
         : result,
@@ -796,12 +826,8 @@ export async function run(argv: string[]) {
         ...(values.fov ? { fov: finite(values.fov, 60) } : {}),
       });
       if (sub === "solve") {
-        const workspace = await state();
-        const camera = aimCamera(
-          workspace,
-          aim,
-          currentCamera(workspace).intrinsics,
-        );
+        const { camera } = await command({ type: "camera.solve", aim });
+        if (!camera) throw new Error("The editor returned no camera pose");
         if (values.out)
           await writeFile(
             path.resolve(values.out),
@@ -1001,22 +1027,54 @@ export async function run(argv: string[]) {
         settings: { display: frameGuideDisplay(rest[0] === "on") },
       }),
     );
+  } else if (
+    action === "context" &&
+    (sub === "checkpoint" || sub === "reset")
+  ) {
+    if (rest.length || values.path)
+      throw new Error(`Use context ${sub} without a Frame or path ID`);
+    output(
+      await command({
+        type: sub === "checkpoint" ? "context.checkpoint" : "context.reset",
+      }),
+    );
   } else if (action === "context") {
     const workspace = await state();
     if (values.path && workspace.nodes[values.path]?.kind !== "path")
       throw new Error("Choose a camera path");
     const context = contextSettings(workspace, values.path);
     const frames = spatialContextFrames(workspace);
-    if (!sub || sub === "list")
+    if (!sub || sub === "list") {
+      const captionsRequired = await requireCaptions();
       output({
         ...context,
         order: frames.map((node) => node.id),
         captures: frames,
-        activeIds: atlasContextNodes(workspace, undefined, values.path)
+        captions: Object.fromEntries(
+          frames.map(({ id }) => {
+            const job = frameReferenceCaption(workspace, id);
+            return [
+              id,
+              {
+                status:
+                  job?.status ?? (captionsRequired ? "pending" : "unavailable"),
+                jobId: job?.id,
+                text: job?.referenceCaption,
+                error: job?.error,
+              },
+            ];
+          }),
+        ),
+        activeIds: atlasContextNodes(
+          workspace,
+          undefined,
+          values.path,
+          captionsRequired,
+        )
           .filter((frame) => captureFrameStatus(workspace, frame.id).frame)
           .map((frame) => frame.id),
       });
-    else {
+    } else {
       const captures = frames;
       if (rest.some((id) => !captures.some((node) => node.id === id)))
         throw new Error("Choose capture IDs from context list");
@@ -1030,14 +1088,14 @@ export async function run(argv: string[]) {
             })),
           }),
         );
-      else if (sub === "freeze" || sub === "unfreeze")
+      else if (sub === "promote" || sub === "demote")
         output(
           await command({
             type: "edit.batch",
             commands: rest.map((id) => ({
               type: "nodes.patch",
               id,
-              patch: { contextFrozen: sub === "freeze" },
+              patch: { contextFrozen: sub === "promote" },
             })),
           }),
         );
@@ -1060,7 +1118,7 @@ export async function run(argv: string[]) {
                 : undefined;
         if (!patch)
           throw new Error(
-            "Use context list, include, exclude, solo, show, hide, freeze, or unfreeze",
+            "Use context list, include, exclude, solo, show, hide, promote, demote, checkpoint, or reset",
           );
         output(
           await command(
@@ -1127,12 +1185,29 @@ export async function run(argv: string[]) {
         ? { placement: cameraSchema.parse(await jsonFile(values.camera)) }
         : {}),
     });
-  else if (action === "atlas" && sub === "pair")
+  else if (action === "atlas" && sub === "stage") {
+    if (!values.camera && values.prompt === undefined)
+      throw new Error("Supply --camera or --prompt to stage a shot");
+    output(
+      await command({
+        type: "workspace.update",
+        settings: {
+          atlasDraft: {
+            ...(values.camera
+              ? { camera: cameraSchema.parse(await jsonFile(values.camera)) }
+              : {}),
+            ...(values.prompt !== undefined ? { prompt: values.prompt } : {}),
+          },
+        },
+      }),
+    );
+  } else if (action === "atlas" && (sub === "pair" || sub === "auto"))
     await generate({
       kind: "view.pair",
-      camera: cameraSchema.parse(
-        await jsonFile(need(values.camera, "--camera camera.json")),
-      ),
+      ...(sub === "auto" && { autoKeep: true }),
+      camera: values.camera
+        ? cameraSchema.parse(await jsonFile(values.camera))
+        : undefined,
       prompt: values.prompt,
       requestText: values["request-text"],
       frameSlug: need(values.slug, "--slug garden-steps"),

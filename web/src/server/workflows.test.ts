@@ -1,3 +1,4 @@
+import type { AtlasComposePromptRequest } from "@worldlabsai/client";
 import { selectedImageOperation } from "../../../core/image-operation";
 import { applyCommand } from "../../../core/commands";
 import { createCapture } from "../../../core/captures";
@@ -756,10 +757,7 @@ async function generatedSceneFixture(
   hooks: {
     beforeFal?: () => Promise<void>;
     beforeAtlas?: () => Promise<void>;
-    beforeCompose?: (body: {
-      references?: unknown[];
-      prompt?: string | null;
-    }) => Promise<void>;
+    beforeCompose?: (body: AtlasComposePromptRequest) => Promise<void>;
     beforePose?: () => Promise<void>;
   } = {},
 ) {
@@ -797,7 +795,7 @@ async function generatedSceneFixture(
     }),
   );
   const requests: any[] = [];
-  const compositions: any[] = [];
+  const compositions: AtlasComposePromptRequest[] = [];
   const falRequests: any[] = [];
   let uploads = 0,
     poses = 0;
@@ -818,10 +816,10 @@ async function generatedSceneFixture(
           return Response.json({ id: `upload-${uploads}` });
         if (url.endsWith("/upload")) return new Response("");
         if (url.includes("atlasComposePrompt")) {
-          const body = (await request.json()) as {
-            references?: unknown[];
-            prompt?: string;
-          };
+          const body = (await request.json()) as AtlasComposePromptRequest;
+          expect(body.frames.length).toBeGreaterThan(0);
+          expect(body).not.toHaveProperty("references");
+          expect(body).not.toHaveProperty("referenceCaptions");
           compositions.push(body);
           await hooks.beforeCompose?.(body);
           return Response.json({
@@ -829,8 +827,10 @@ async function generatedSceneFixture(
             done: true,
             response: {
               enhancedPrompt: `{"scene":${JSON.stringify(body.prompt ?? "From the reference")}}`,
-              referenceCaptions: (body.references ?? []).map(
-                () => '{"image":"A detailed caption"}',
+              frames: body.frames.map((frame) =>
+                "caption" in frame
+                  ? frame
+                  : { caption: '{"image":"A detailed caption"}' },
               ),
             },
           });
@@ -1710,7 +1710,11 @@ test("Atlas waits for per-image captions and adds ready imports to the next pair
       beforePose: () => poseGate.promise,
       beforeAtlas: () => atlasGate.promise,
       beforeCompose: (body) => {
-        if (holdCaptions && !body.prompt && body.references?.length) {
+        if (
+          holdCaptions &&
+          !body.prompt &&
+          body.frames.some((frame) => "imageAsset" in frame)
+        ) {
           captionStarted.resolve();
           return captionGate.promise;
         }
@@ -1816,10 +1820,14 @@ test("Atlas waits for per-image captions and adds ready imports to the next pair
   ).toEqual([3, 3]);
   expect(nextJobs[0].compositionJobId).toBeDefined();
   expect(
-    compositions.filter((body) => body.references.length > 0),
+    compositions.filter((body) =>
+      body.frames.some((frame) => "imageAsset" in frame),
+    ),
   ).toHaveLength(2);
-  expect(compositions.at(-1).referenceCaptions).toHaveLength(2);
-  expect(compositions.at(-1).references).toHaveLength(0);
+  expect(compositions.at(-1)?.frames).toEqual([
+    { caption: initialCaption.referenceCaption! },
+    { caption: store.current.jobs[captionId].referenceCaption! },
+  ]);
   await commands.execute(
     {
       type: "atlas.review",
@@ -1948,7 +1956,9 @@ test("Atlas composes once alongside camera placement, reuses the shot prompt, an
   await keep(first);
   const firstPrompt = '{"scene":"From the reference"}';
   expect(compositions).toHaveLength(1);
-  expect(compositions[0].references).toHaveLength(1);
+  expect(compositions[0].frames).toEqual([{ imageAsset: expect.any(Object) }]);
+  const firstKept = store.current.atlasRound!.decision!;
+  if (firstKept.kind !== "keep") throw new Error("Expected the kept Frame");
   expect(store.current.settings.enhancedCaption?.text).toBe(firstPrompt);
   expect(requests.map((body) => body.prompt)).toEqual([
     firstPrompt,
@@ -1988,14 +1998,25 @@ test("Atlas composes once alongside camera placement, reuses the shot prompt, an
     camera.extrinsics.position,
   );
 
+  await commands.execute({
+    type: "nodes.patch",
+    id: firstKept.frameId,
+    patch: { contextFrozen: true },
+  });
+  await commands.execute({
+    type: "nodes.move",
+    ids: [firstKept.frameId],
+    parentId: null,
+    beforeId: "source-capture",
+  });
   const direction = "Show the greenhouse at dusk";
   await keep((await submit(4, direction)).jobIds!);
   expect(compositions).toHaveLength(2);
   expect(compositions[1].prompt).toBe(direction);
-  expect(compositions[1].referenceCaptions).toEqual([
-    '{"image":"A detailed caption"}',
+  expect(compositions[1].frames).toEqual([
+    { imageAsset: expect.any(Object) },
+    { caption: '{"image":"A detailed caption"}' },
   ]);
-  expect(compositions[1].references).toHaveLength(1);
   expect(requests.slice(4).map((body) => body.prompt)).toEqual([
     `{"scene":${JSON.stringify(direction)}}`,
     `{"scene":${JSON.stringify(direction)}}`,

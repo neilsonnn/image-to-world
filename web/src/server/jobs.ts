@@ -1617,10 +1617,19 @@ export class JobRunner {
 
   private async composeAtlasPrompt(job: Job, signal: AbortSignal) {
     const client = worldLabs();
+    const saved = job.request as
+      Awaited<ReturnType<typeof buildAtlasComposition>> | undefined;
+    if (
+      saved &&
+      (!Array.isArray(saved.body?.frames) ||
+        !Array.isArray(saved.frameHashes) ||
+        saved.body.frames.length !== saved.frameHashes.length)
+    )
+      throw new Error(
+        "This Atlas prompt was queued with an obsolete schema. Submit a new round.",
+      );
     const request =
-      (job.request as
-        Awaited<ReturnType<typeof buildAtlasComposition>> | undefined) ??
-      (await buildAtlasComposition(this.store, job, client, signal));
+      saved ?? (await buildAtlasComposition(this.store, job, client, signal));
     await this.patch(job.id, {
       request,
       message:
@@ -1645,30 +1654,38 @@ export class JobRunner {
           completed.error.message ?? "Atlas prompt composition failed",
         );
       const prompt = completed.response?.enhancedPrompt;
-      const captions = completed.response?.referenceCaptions;
+      const frames = completed.response?.frames;
       if (
         typeof prompt !== "string" ||
         !prompt.trim() ||
-        !Array.isArray(captions) ||
-        captions.length !== request.newHashes.length ||
-        captions.some(
-          (caption) =>
+        !Array.isArray(frames) ||
+        frames.length !== request.frameHashes.length ||
+        frames.some((frame, i) => {
+          const caption = frame?.caption;
+          const input = request.body.frames[i];
+          return (
             typeof caption !== "string" ||
             !caption.trim() ||
-            caption.length > 4500,
-        )
+            caption.length > 4500 ||
+            ("caption" in input && caption !== input.caption)
+          );
+        })
       )
-        throw new Error("Atlas returned an incomplete prompt composition");
+        throw new Error(
+          "Atlas returned an incomplete or misordered prompt composition",
+        );
       await Promise.all(
-        request.newHashes.map((hash, i) =>
-          this.store.saveReferenceCaption(hash, captions[i]),
+        request.frameHashes.flatMap((hash, i) =>
+          "imageAsset" in request.body.frames[i]
+            ? [this.store.saveReferenceCaption(hash, frames[i].caption)]
+            : [],
         ),
       );
       return prompt;
     } catch (error) {
       if (error instanceof ApiError && error.response.status === 404)
         throw new Error(
-          "Atlas prompt composition requires beta access for this key and API base URL",
+          "Atlas prompt composition is unavailable at the configured API URL",
         );
       throw error;
     }

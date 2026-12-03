@@ -65,40 +65,38 @@ export async function buildAtlasComposition(
     throw new Error("Expected a caption job");
   const assetIds =
     input.kind === "atlasCaption" ? [input.assetId] : input.assetIds;
-  const references: TaskAsset[] = [];
-  const referenceCaptions: string[] = [];
-  const newHashes: string[] = [];
+  const frames: AtlasComposePromptRequest["frames"] = [];
+  const frameHashes: string[] = [];
   const seen = new Set<string>();
   for (const id of assetIds) {
     const hash = job.pinnedAssets?.[id]?.hash;
     if (!hash) throw new Error("Atlas caption reference was not pinned");
     if (seen.has(hash)) continue;
     seen.add(hash);
+    frameHashes.push(hash);
     const cached = await store.readReferenceCaption(hash);
     if (cached) {
-      referenceCaptions.push(cached);
+      frames.push({ caption: cached });
       continue;
     }
     const { file, asset } = await store.assetFile(id);
     if (asset.kind !== "image")
       throw new Error("Atlas captioning requires RGB images");
-    references.push(
-      assetRef(
+    frames.push({
+      imageAsset: assetRef(
         await client.assets.upload(Bun.file(file), {
           displayName: asset.name,
           mimeType: asset.mimeType,
           signal,
         }),
       ),
-    );
-    newHashes.push(hash);
+    });
   }
   const body: AtlasComposePromptRequest = {
     prompt: input.kind === "atlasCompose" ? input.prompt || null : null,
-    references,
-    referenceCaptions,
+    frames,
   };
-  return { body, newHashes };
+  return { body, frameHashes };
 }
 
 export async function buildWorldLabsRequest(

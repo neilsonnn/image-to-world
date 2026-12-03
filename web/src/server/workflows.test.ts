@@ -1469,6 +1469,56 @@ for (const action of ["delete", "undo", "replace"] as const) {
   });
 }
 
+test("Atlas Auto build keeps one view and reuses its camera and caption on the next round", async () => {
+  const gate = Promise.withResolvers<void>();
+  const { store, commands, camera, requests, compositions } =
+    await generatedSceneFixture(true, { beforeAtlas: () => gate.promise });
+  cleanups.push(async () => gate.resolve());
+  camera.extrinsics.position = [2, 1.5, 0];
+  const first = await commands.execute({
+    type: "generation.submit",
+    request: {
+      kind: "view.pair",
+      autoKeep: true,
+      camera,
+      prompt: "Look into the pump room",
+      frameSlug: "pump-room",
+    },
+  });
+  expect(first.jobIds).toEqual([first.jobId!]);
+  const placement = store.current.atlasRound?.placement;
+  expect(placement?.target.extrinsics.position).toEqual([2, 1.5, 0]);
+  expect(store.current.nodes[placement!.nodeId].kind).toBe("camera");
+  expect(store.current.atlasRound?.decision).toBeUndefined();
+
+  gate.resolve();
+  expect((await done(store, first.jobId!)).status).toBe("succeeded");
+  expect(requests).toHaveLength(1);
+  const kept = store.current.atlasRound?.decision;
+  expect(kept?.kind).toBe("keep");
+  if (kept?.kind !== "keep") throw new Error("Expected a kept Atlas view");
+  expect(store.current.nodes[kept.frameId].frameSlug).toBe("pump-room");
+  expect(store.current.settings.enhancedCaption?.text).toBe(requests[0].prompt);
+
+  const compositionCount = compositions.length;
+  camera.extrinsics.position = [3, 1.5, 0];
+  const second = await commands.execute({
+    type: "generation.submit",
+    request: {
+      kind: "view.pair",
+      autoKeep: true,
+      camera,
+      frameSlug: "pump-room-side",
+    },
+  });
+  expect((await done(store, second.jobId!)).status).toBe("succeeded");
+  expect(requests).toHaveLength(2);
+  expect(requests[1].prompt).toBe(requests[0].prompt);
+  expect(requests[1].enhancePrompt).toBe(false);
+  expect(compositions).toHaveLength(compositionCount);
+  expect(store.current.atlasRound?.placement?.nodeId).toBe(placement!.nodeId);
+});
+
 test("Atlas queues two variants of one frozen shot and keeps only the editor's choice", async () => {
   const gate = Promise.withResolvers<void>();
   const { store, runner, commands, camera, requests } =

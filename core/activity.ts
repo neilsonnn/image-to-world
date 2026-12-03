@@ -148,7 +148,10 @@ export function operationName(command: Command): string {
       "image.create": jobNames.image,
       "image.edit": jobNames.nano,
       view: jobNames.atlas,
-      "view.pair": "Generate two Atlas views",
+      "view.pair":
+        command.request.kind === "view.pair" && command.request.autoKeep
+          ? "Auto-build Atlas view"
+          : "Generate two Atlas views",
       model: jobNames.fal,
     }[command.request.kind];
   if (command.type === "edit.batch")

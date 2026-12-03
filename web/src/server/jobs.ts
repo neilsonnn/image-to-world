@@ -26,7 +26,11 @@ import { captureFrame } from "../../../core/captures";
 import { applyNanoResult, nanoGeometry } from "./image-results";
 import { reconstructFrames } from "./reconstruction";
 import { sceneChange } from "./activity-scene";
-import { integrateFrames } from "./integration";
+import {
+  integrateFrames,
+  keepAtlasView,
+  saveAtlasRoundCaption,
+} from "./integration";
 import { extractVideoFrames } from "./video";
 import type { z } from "zod";
 import { applyCommand } from "../../../core/commands";
@@ -175,8 +179,8 @@ export class JobRunner {
     id = `job_${randomUUID()}`,
     parentJob?: Job,
     context: CommandContext = {},
-    comparison?: {
-      jobId: string;
+    roundRequest?: {
+      jobId?: string;
       caption: string;
       frameSlug: string;
       requestText?: string;
@@ -209,8 +213,8 @@ export class JobRunner {
       ].includes(parsed.kind)
     )
       worldLabs();
-    if (comparison && parsed.kind !== "atlas")
-      throw new Error("View pairs require Atlas");
+    if (roundRequest && parsed.kind !== "atlas")
+      throw new Error("View rounds require Atlas");
     let snapshot = {
       ...this.store.current,
       settings: structuredClone(this.store.current.settings),
@@ -486,11 +490,11 @@ export class JobRunner {
           "Atlas image captions require a configured beta and a pinned image version",
         );
     }
-    const jobIds: [string, string] | [string] = comparison
-      ? [id, comparison.jobId]
+    const jobIds: [string, string] | [string] = roundRequest?.jobId
+      ? [id, roundRequest.jobId]
       : [id];
     const inputCaptionHashes =
-      comparison && parsed.kind === "atlas" && atlasCaptionsEnabled()
+      roundRequest && parsed.kind === "atlas" && atlasCaptionsEnabled()
         ? [
             ...new Set(
               parsed.nodeIds
@@ -506,9 +510,9 @@ export class JobRunner {
           ].sort()
         : undefined;
     const compositionJobId =
-      comparison &&
-      (comparison.updateCaption ||
-        snapshot.settings.enhancedCaption?.prompt !== comparison.caption ||
+      roundRequest &&
+      (roundRequest.updateCaption ||
+        snapshot.settings.enhancedCaption?.prompt !== roundRequest.caption ||
         (inputCaptionHashes !== undefined &&
           JSON.stringify(inputCaptionHashes) !==
             JSON.stringify(
@@ -529,9 +533,19 @@ export class JobRunner {
         throw new Error(
           "Atlas context was restarted. Submit a new view from the current inputs.",
         );
-      if (jobIds.length === 2 && state.atlasRound && !state.atlasRound.decision)
+      if (
+        roundRequest &&
+        state.atlasRound &&
+        !state.atlasRound.decision &&
+        (state.atlasRound.jobIds.length === 2 ||
+          state.atlasRound.jobIds.some((jobId) =>
+            ["queued", "running"].includes(state.jobs[jobId]?.status),
+          ))
+      )
         throw new Error(
-          "Choose or discard the open Atlas comparison before generating another pair",
+          state.atlasRound.jobIds.length === 2
+            ? "Choose or discard the open Atlas comparison before generating another view"
+            : "Wait for the active Atlas view before generating another",
         );
       if (parentJob && state.jobs[parentJob.id]?.status === "cancelled")
         throw new Error("Parent generation was cancelled");
@@ -564,7 +578,7 @@ export class JobRunner {
       }
       if (
         context.interactive &&
-        !comparison &&
+        !roundRequest &&
         ["atlas", "video", "reconstruct"].includes(parsed.kind)
       )
         state.settings.atlasPanel.jobId = id;
@@ -616,8 +630,8 @@ export class JobRunner {
         outputAssetIds: [],
       };
       state.jobs[id] = job;
-      if (comparison && jobIds.length === 2 && parsed.kind === "atlas") {
-        const second = jobIds[1];
+      if (roundRequest && parsed.kind === "atlas") {
+        const second = roundRequest.jobId;
         job.choiceRoundId = id;
         job.compositionJobId = compositionJobId;
         if (compositionJobId) {
@@ -636,7 +650,7 @@ export class JobRunner {
             input: {
               kind: "atlasCompose",
               assetIds,
-              prompt: comparison.caption,
+              prompt: roundRequest.caption,
             },
             pinnedAssets: rgbPins,
             contextSnapshot: frozenContext(snapshot, {}, rgbPins),
@@ -652,13 +666,15 @@ export class JobRunner {
           };
           state.jobs[compositionJobId] = compositionJob;
         }
-        const alternate: Job = {
-          ...job,
-          id: second,
-          resultOwnerId: second,
-          input: { ...parsed, seed: parsed.seed + 1 },
-        };
-        state.jobs[second] = alternate;
+        if (second) {
+          const alternate: Job = {
+            ...job,
+            id: second,
+            resultOwnerId: second,
+            input: { ...parsed, seed: parsed.seed + 1 },
+          };
+          state.jobs[second] = alternate;
+        }
         const previousCameraId = state.atlasRound?.placement?.nodeId;
         const previous = previousCameraId
           ? state.nodes[previousCameraId]
@@ -700,10 +716,10 @@ export class JobRunner {
         );
         state.atlasRound = {
           id,
-          caption: comparison.caption,
-          frameSlug: comparison.frameSlug,
-          requestText: comparison.requestText,
-          updateCaption: comparison.updateCaption,
+          caption: roundRequest.caption,
+          frameSlug: roundRequest.frameSlug,
+          requestText: roundRequest.requestText,
+          updateCaption: roundRequest.updateCaption,
           inputCaptionHashes,
           jobIds,
           placement: {
@@ -1407,7 +1423,11 @@ export class JobRunner {
                 await saveFrame(this.store, job, frames[i], i, signal),
               );
             }
-          if (job.input.kind === "atlas" && !job.choiceRoundId)
+          if (
+            job.input.kind === "atlas" &&
+            (!job.choiceRoundId ||
+              this.store.current.atlasRound?.jobIds.length === 1)
+          )
             addedNodes.push(
               ...(await this.store.updateScene((state) => {
                 signal.throwIfAborted();
@@ -1416,6 +1436,31 @@ export class JobRunner {
                   job.contextSnapshot?.settings.atlasResetEpoch
                 )
                   return [];
+                if (job.choiceRoundId) {
+                  const round = state.atlasRound;
+                  if (
+                    round?.id !== job.choiceRoundId ||
+                    round.jobIds.length !== 1 ||
+                    round.decision
+                  )
+                    return [];
+                  const nodeIds = keepAtlasView(
+                    state,
+                    round,
+                    job.id,
+                    assets[0].id,
+                  );
+                  saveAtlasRoundCaption(
+                    state,
+                    state.atlasRound!,
+                    enhancedViewCaption,
+                  );
+                  Object.assign(state.undo.at(-1)!, {
+                    actorId: job.actorId,
+                    requestId: job.requestId,
+                  });
+                  return nodeIds;
+                }
                 return integrateFrames(
                   state,
                   assets.map((asset) => asset.id),

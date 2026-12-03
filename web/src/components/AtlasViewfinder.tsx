@@ -41,7 +41,15 @@ export function AtlasViewfinder({
   const hasContext =
     atlasContextNodes(workspace, undefined, null, requireCaptions).length > 0;
   const round = workspace.atlasRound;
-  const openRound = round && !round.decision ? round : null;
+  const openRound =
+    round &&
+    !round.decision &&
+    (round.jobIds.length === 2 ||
+      round.jobIds.some((id) =>
+        ["queued", "running"].includes(workspace.jobs[id]?.status),
+      ))
+      ? round
+      : null;
   const draft = workspace.settings.atlasDraft;
   const compositionId =
     openRound && workspace.jobs[openRound.jobIds[0]]?.compositionJobId;

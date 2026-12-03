@@ -712,7 +712,7 @@ export const atlasRoundSchema = z.object({
   requestText: z.string().trim().min(1).optional(),
   updateCaption: z.boolean().optional(),
   inputCaptionHashes: z.array(z.string()).optional(),
-  jobIds: z.tuple([z.string(), z.string()]),
+  jobIds: z.union([z.tuple([z.string()]), z.tuple([z.string(), z.string()])]),
   placement: z
     .object({
       nodeId: z.string(),
@@ -926,6 +926,7 @@ export const generationSchema = z.discriminatedUnion("kind", [
   }),
   z.object({
     kind: z.literal("view.pair"),
+    autoKeep: z.boolean().optional(),
     camera: cameraSchema.optional(),
     frameSlug: frameSlugSchema,
     requestText: z.string().trim().min(1).optional(),

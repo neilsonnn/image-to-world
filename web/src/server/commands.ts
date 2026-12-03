@@ -27,8 +27,11 @@ import {
 } from "../../../core/schema";
 import type { JobRunner } from "./jobs";
 import type { WorkspaceStore } from "./store";
-import { captureFrame } from "../../../core/captures";
-import { integrateAssets, integrateFrames } from "./integration";
+import {
+  integrateAssets,
+  keepAtlasView,
+  saveAtlasRoundCaption,
+} from "./integration";
 import { atlasCaptionsEnabled, saveEnvironment } from "./environment";
 
 export class CommandService {
@@ -142,7 +145,11 @@ export class CommandService {
             jobId,
             ...(command.type === "generation.submit" &&
             command.request.kind === "view.pair"
-              ? { jobIds: [jobId, `atlas_choice_${jobId}`] }
+              ? {
+                  jobIds: command.request.autoKeep
+                    ? [jobId]
+                    : [jobId, `atlas_choice_${jobId}`],
+                }
               : {}),
           };
           await this.store.saveJobReceipt(context.requestId, { body, result });
@@ -338,7 +345,12 @@ export class CommandService {
     return this.store.updateScene((state) => {
       checkPreconditions(state, context);
       const review = atlasReview(state);
-      if (!review || review.id !== command.id || review.decision)
+      if (
+        !review ||
+        review.id !== command.id ||
+        review.decision ||
+        review.jobIds.length !== 2
+      )
         throw new Error("This Atlas comparison is no longer open");
       const round = state.atlasRound!;
       const result: CommandResult = {
@@ -358,17 +370,7 @@ export class CommandService {
           throw new Error(
             "Wait for two posed results and choose a view from this comparison",
           );
-        const nodeIds = integrateFrames(
-          state,
-          [candidate.assetId],
-          undefined,
-          jobId,
-          { name: review.caption.slice(0, 80), slug: review.frameSlug },
-        );
-        const frameId = nodeIds[0];
-        if (!frameId) throw new Error("The chosen Atlas view cannot be placed");
-        captureFrame(state, frameId);
-        state.atlasRound!.decision = { kind: "keep", jobId, frameId };
+        const nodeIds = keepAtlasView(state, round, jobId, candidate.assetId);
         enhanced = state.jobs[jobId].enhancedViewCaption;
         const edit = state.undo.at(-1)!;
         Object.assign(edit, {
@@ -377,29 +379,7 @@ export class CommandService {
         });
         Object.assign(result, { nodeIds, editId: edit.id });
       }
-      const settings = state.settings;
-      if (
-        command.decision.kind === "keep" &&
-        round.updateCaption &&
-        settings.prompt !== round.caption
-      ) {
-        settings.prompt = round.caption;
-        settings.enhancedCaption = null;
-        settings.captionEpoch = (settings.captionEpoch ?? 0) + 1;
-      }
-      if (
-        enhanced &&
-        (round.updateCaption ||
-          (settings.prompt === round.caption &&
-            (settings.captionEpoch ?? 0) === round.placement?.captionEpoch))
-      )
-        settings.enhancedCaption = {
-          prompt: round.caption,
-          text: enhanced,
-          ...(round.inputCaptionHashes && {
-            inputCaptionHashes: round.inputCaptionHashes,
-          }),
-        };
+      saveAtlasRoundCaption(state, state.atlasRound!, enhanced);
       state.receipts[context.requestId!] = { body, result };
       return result;
     });
@@ -435,7 +415,9 @@ export class CommandService {
         const { request } = command;
         const id = await this.submissionId(command, context.requestId!);
         if (request.kind === "view.pair") {
-          const alternative = `atlas_choice_${id}`;
+          const alternative = request.autoKeep
+            ? undefined
+            : `atlas_choice_${id}`;
           const workspace = this.store.current;
           await this.jobs.submit(
             generationInput(
@@ -462,7 +444,7 @@ export class CommandService {
           return {
             revision: this.store.revision,
             jobId: id,
-            jobIds: [id, alternative],
+            jobIds: alternative ? [id, alternative] : [id],
           };
         }
         jobId = await this.jobs.submit(
